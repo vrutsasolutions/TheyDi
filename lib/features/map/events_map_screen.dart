@@ -157,6 +157,45 @@ class _EventsMapScreenState extends State<EventsMapScreen> {
     return const LatLng(20.5937, 78.9629);
   }
 
+  // When there's no user location, the fixed India-wide camera is wrong for
+  // UAE-only (or mixed) results. Fit the camera to wherever the events are,
+  // so the map works for any supported country without hard-coding a centre.
+  Future<void> _fitCameraToEvents() async {
+    if (widget.userLat != null && widget.userLng != null) return;
+    final pts = widget.events
+        .where((e) => e.latitude != 0 && e.longitude != 0)
+        .map((e) => LatLng(e.latitude, e.longitude))
+        .toList();
+    if (pts.isEmpty || _mapController == null) return;
+
+    if (pts.length == 1) {
+      await _mapController!.moveCamera(CameraUpdate.newLatLngZoom(pts.first, 12));
+      return;
+    }
+
+    var minLat = pts.first.latitude, maxLat = pts.first.latitude;
+    var minLng = pts.first.longitude, maxLng = pts.first.longitude;
+    for (final p in pts) {
+      if (p.latitude < minLat) minLat = p.latitude;
+      if (p.latitude > maxLat) maxLat = p.latitude;
+      if (p.longitude < minLng) minLng = p.longitude;
+      if (p.longitude > maxLng) maxLng = p.longitude;
+    }
+    // Same spot repeated → bounds collapse to a point.
+    if (minLat == maxLat && minLng == maxLng) {
+      await _mapController!
+          .moveCamera(CameraUpdate.newLatLngZoom(pts.first, 12));
+      return;
+    }
+    await _mapController!.moveCamera(CameraUpdate.newLatLngBounds(
+      LatLngBounds(
+        southwest: LatLng(minLat, minLng),
+        northeast: LatLng(maxLat, maxLng),
+      ),
+      60,
+    ));
+  }
+
   Future<void> _onMarkerTap(EventModel event) async {
     if (_mapController == null) return;
 
@@ -371,6 +410,7 @@ class _EventsMapScreenState extends State<EventsMapScreen> {
             ),
             onMapCreated: (controller) {
               _mapController = controller;
+              _fitCameraToEvents();
             },
             onTap: (_) {
               setState(() {
