@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:js_interop';
 import 'dart:js_interop_unsafe';
+import '../constants/country_constants.dart';
+import 'address_parts.dart';
 
 class WebPlacePrediction {
   final String placeId;
@@ -12,8 +14,13 @@ class WebPlaceResult {
   final double lat;
   final double lng;
   final String formattedAddress;
-  const WebPlaceResult(
-      {required this.lat, required this.lng, required this.formattedAddress});
+  final AddressParts address;
+  const WebPlaceResult({
+    required this.lat,
+    required this.lng,
+    required this.formattedAddress,
+    this.address = const AddressParts(),
+  });
 }
 
 class PlacesWebService {
@@ -65,17 +72,23 @@ class PlacesWebService {
   static Future<List<WebPlacePrediction>> getPredictions(
     String input, {
     String? city,
+    List<String>? countries,
   }) async {
     if (!isAvailable || input.trim().length < 3) return [];
     _ensureInit();
 
     final completer = Completer<List<WebPlacePrediction>>();
 
+    // Restrict to the given countries (default: every supported country).
+    final isoCodes = (countries ?? CountryConstants.curatedIsoCodes)
+        .map((c) => c.toLowerCase().toJS)
+        .toList();
+
     final request = JSObject()
       ..setProperty('input'.toJS, (city != null ? '$input, $city' : input).toJS)
       ..setProperty(
           'componentRestrictions'.toJS,
-          (JSObject()..setProperty('country'.toJS, 'in'.toJS)))
+          (JSObject()..setProperty('country'.toJS, isoCodes.toJS)))
       ..setProperty('sessionToken'.toJS, _sessionToken);
 
     void callback(JSAny? predictions, JSAny? status) {
@@ -121,6 +134,7 @@ class PlacesWebService {
     final fields = JSArray<JSString>();
     fields.setProperty(0.toJS, 'geometry'.toJS);
     fields.setProperty(1.toJS, 'formatted_address'.toJS);
+    fields.setProperty(2.toJS, 'address_components'.toJS);
 
     final request = JSObject()
       ..setProperty('placeId'.toJS, placeId.toJS)
@@ -142,11 +156,14 @@ class PlacesWebService {
         final formattedAddress =
             (obj.getProperty('formatted_address'.toJS) as JSString?)?.toDart ?? '';
 
+        final comps = _componentsFrom(obj);
+
         if (!completer.isCompleted) {
           completer.complete(WebPlaceResult(
             lat: lat,
             lng: lng,
             formattedAddress: formattedAddress,
+            address: parseAddressComponents(comps),
           ));
         }
       } catch (_) {
@@ -167,5 +184,106 @@ class PlacesWebService {
 
     _newSessionToken();
     return result;
+  }
+
+  static List<AddressComponent> _componentsFrom(JSObject obj) {
+    final comps = <AddressComponent>[];
+    try {
+      final raw = obj.getProperty('address_components'.toJS);
+      if (raw != null) {
+        for (final c in (raw as JSArray).toDart) {
+          final co = c as JSObject;
+          final types = (co.getProperty('types'.toJS) as JSArray)
+              .toDart
+              .map((t) => (t as JSString).toDart)
+              .toList();
+          comps.add((
+            longName: (co.getProperty('long_name'.toJS) as JSString).toDart,
+            shortName: (co.getProperty('short_name'.toJS) as JSString).toDart,
+            types: types,
+          ));
+        }
+      }
+    } catch (_) {
+      // Address parts are a bonus — never fail a lookup over them.
+    }
+    return comps;
+  }
+
+  static JSObject? _geocoder;
+
+  static Future<JSObject?> _getGeocoder() async {
+    if (_geocoder != null) return _geocoder;
+    try {
+      final google = globalContext.getProperty('google'.toJS) as JSObject;
+      final maps = google.getProperty('maps'.toJS) as JSObject;
+      JSAny? ctor = maps.getProperty('Geocoder'.toJS);
+      if (ctor == null || ctor.isUndefinedOrNull) {
+        // Maps JS is loaded with loading=async → load the library on demand.
+        final lib = await (maps.callMethod(
+          'importLibrary'.toJS,
+          'geocoding'.toJS,
+        ) as JSPromise)
+            .toDart;
+        ctor = (lib as JSObject).getProperty('Geocoder'.toJS);
+      }
+      _geocoder = (ctor as JSFunction).callAsConstructor();
+      return _geocoder;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Address for a map tap, via Google's browser Geocoder.
+  static Future<WebPlaceResult?> reverseGeocode(double lat, double lng) async {
+    final geocoder = await _getGeocoder();
+    if (geocoder == null) return null;
+
+    final completer = Completer<WebPlaceResult?>();
+
+    final request = JSObject()
+      ..setProperty(
+        'location'.toJS,
+        JSObject()
+          ..setProperty('lat'.toJS, lat.toJS)
+          ..setProperty('lng'.toJS, lng.toJS),
+      );
+
+    void callback(JSAny? results, JSAny? status) {
+      try {
+        final statusStr = (status as JSString?)?.toDart;
+        if (statusStr != 'OK' || results == null) {
+          if (!completer.isCompleted) completer.complete(null);
+          return;
+        }
+        final list = (results as JSArray).toDart;
+        if (list.isEmpty) {
+          if (!completer.isCompleted) completer.complete(null);
+          return;
+        }
+        final first = list.first as JSObject;
+        final formatted =
+            (first.getProperty('formatted_address'.toJS) as JSString?)
+                    ?.toDart ??
+                '';
+        if (!completer.isCompleted) {
+          completer.complete(WebPlaceResult(
+            lat: lat,
+            lng: lng,
+            formattedAddress: formatted,
+            address: parseAddressComponents(_componentsFrom(first)),
+          ));
+        }
+      } catch (_) {
+        if (!completer.isCompleted) completer.complete(null);
+      }
+    }
+
+    geocoder.callMethod('geocode'.toJS, request, callback.toJS);
+
+    return completer.future.timeout(
+      const Duration(seconds: 8),
+      onTimeout: () => null,
+    );
   }
 }

@@ -10,9 +10,6 @@ import 'package:go_router/go_router.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart';
 import 'dart:async';
-import 'dart:convert';
-import 'package:http/http.dart' as http;
-import 'package:flutter_dotenv/flutter_dotenv.dart';
 import '../../../core/services/places_autocomplete_service.dart';
 
 import '../../../core/services/cloudflare_upload.dart';
@@ -28,7 +25,7 @@ import '../../../core/utils/picker_theme_helper.dart';
 import '../../../core/services/face_verification_service.dart';
 import '../../../core/router/app_routes.dart';
 import '../../../core/constants/event_constants.dart';
-import '../../../core/constants/location_constants.dart';
+import '../../../core/constants/country_constants.dart';
 import '../../../features/profile/screens/personal_details_screen.dart';
 import '../../inbox/circles/screens/create_circle_screen.dart';
 import '../screens/qr_checkin_ready_screen.dart';
@@ -36,12 +33,8 @@ import '../screens/qr_checkin_ready_screen.dart';
 // Looks up which state a given city belongs to. Used to keep
 // `_selectedState` in sync whenever `_selectedCity` changes, either from
 // the dropdown or from reverse-geocoding a map tap.
-String? _stateForCity(String city) {
-  for (final entry in LocationConstants.stateCities.entries) {
-    if (entry.value.contains(city)) return entry.key;
-  }
-  return null;
-}
+String? _stateForCity(String city, CountryConfig country) =>
+    country.stateForCity(city);
 
 const _kAgeGroups = [
   'All Ages',
@@ -146,7 +139,11 @@ class _CreateEventScreenState extends ConsumerState<CreateEventScreen> {
   String _eventAudience = 'Social';
   String? _selectedState;
   String? _selectedCity;
-  final String _selectedCountry = 'India';
+  // Bumped whenever State / City are set from code, so the free-text
+  // fields (used for countries without dropdown lists) rebuild.
+  int _locRev = 0;
+  CountryConfig _country = CountryConstants.india;
+  String get _selectedCountry => _country.name;
 
   DateTime? _selectedDate;
   TimeOfDay? _selectedTime;
@@ -240,6 +237,7 @@ class _CreateEventScreenState extends ConsumerState<CreateEventScreen> {
     final predictions = await PlacesWebService.getPredictions(
       query,
       city: _selectedCity,
+      countries: [_country.isoCode],
     );
 
     if (!mounted) return;
@@ -277,8 +275,23 @@ class _CreateEventScreenState extends ConsumerState<CreateEventScreen> {
       _venueController.text = result.formattedAddress;
       _updatingVenueProgrammatically = false;
 
+      _matchLocationParts(
+        countryIso: result.address.countryIso,
+        adminArea1: result.address.adminArea1,
+        city: result.address.city,
+      );
+
       _pendingGeoResult = geoResult;
     });
+
+    // Emirate / state now known → pin on the map straight away instead of
+    // asking the user to pick it first.
+    if ((_selectedState != null || !_country.hasLists) &&
+        _pendingGeoResult != null) {
+      final pending = _pendingGeoResult!;
+      _pendingGeoResult = null;
+      _applyGeoResult(pending);
+    }
   }
 
   void _applyGeoResult(_GeoResult result) {
@@ -314,126 +327,101 @@ class _CreateEventScreenState extends ConsumerState<CreateEventScreen> {
     });
   }
 
+  // Match Google's country / state(emirate) / city to our dropdown lists.
+  // Call inside setState. Used by both venue selection and map taps.
+  void _matchLocationParts({
+    required String countryIso,
+    required String adminArea1,
+    required String city,
+  }) {
+    String normalize(String v) => v
+        .toLowerCase()
+        .replaceAll(' division', '')
+        .replaceAll(' district', '')
+        .replaceAll(' municipal corporation', '')
+        .replaceAll(' emirate', '')
+        .trim();
+
+    // Supported country detected → switch to it so the lists match.
+    final detected = CountryConstants.byIso(countryIso);
+    if (detected != null && detected.name != _country.name) {
+      _country = detected;
+      _selectedState = null;
+      _selectedCity = null;
+      _locRev++;
+    }
+
+    // No curated lists (any country except India / UAE): take State and
+    // City straight from Google's address.
+    if (!_country.hasLists) {
+      _selectedState = adminArea1.isEmpty ? null : adminArea1;
+      _selectedCity = city.isEmpty ? null : city;
+      _locRev++;
+      return;
+    }
+
+    final nCity = normalize(city);
+    var matchedCity = '';
+    if (nCity.isNotEmpty) {
+      matchedCity = _country.allCities.firstWhere(
+        (c) {
+          final item = normalize(c);
+          return item == nCity || item.contains(nCity) || nCity.contains(item);
+        },
+        orElse: () => '',
+      );
+    }
+
+    if (matchedCity.isNotEmpty) {
+      _selectedCity = matchedCity;
+      _selectedState = _stateForCity(matchedCity, _country);
+    } else if (adminArea1.isNotEmpty) {
+      // City not in our list — at least set the state / emirate.
+      final nState = normalize(adminArea1);
+      for (final st in _country.states) {
+        if (normalize(st) == nState) {
+          if (_selectedState != st) _selectedCity = null;
+          _selectedState = st;
+          break;
+        }
+      }
+    }
+  }
+
   // ── Reverse geocode after pin drag ──────────────────────────────────────────
   Future<void> _reverseGeocode(double lat, double lng) async {
     try {
-      var apiKey = const String.fromEnvironment('GOOGLE_MAPS_API_KEY');
-      if (apiKey.isEmpty) {
-        apiKey = dotenv.env['GOOGLE_MAPS_API_KEY'] ?? '';
-      }
-
-      final url = 'https://maps.googleapis.com/maps/api/geocode/json'
-          '?latlng=$lat,$lng'
-          '&key=$apiKey';
-
-      final response = await http.get(Uri.parse(url));
-
-      if (response.statusCode != 200) return;
-
-      final data = jsonDecode(response.body);
-
-      if (data['status'] != 'OK' ||
-          data['results'] == null ||
-          data['results'].isEmpty) {
-        debugPrint(
-            "Reverse geocode Status: ${data['status']} ${data['error_message'] ?? ''}");
+      // Web: Google's JS Geocoder (browsers block the REST endpoint).
+      // Mobile: REST Geocoding API. Both live in PlacesWebService.
+      final result = await PlacesWebService.reverseGeocode(lat, lng);
+      if (result == null) {
+        debugPrint('Reverse geocode: no result for $lat,$lng');
         return;
       }
-
-      final result = data['results'][0];
-
-      final formattedAddress = result['formatted_address'];
-
-      String venue = "";
-      String city = "";
-      String additional = "";
-
-      for (final component in result['address_components']) {
-        final types = List<String>.from(component['types']);
-
-        if (venue.isEmpty &&
-            (types.contains('premise') ||
-                types.contains('point_of_interest') ||
-                types.contains('establishment'))) {
-          venue = component['long_name'];
-        }
-
-        if (additional.isEmpty &&
-            (types.contains('route') ||
-                types.contains('sublocality') ||
-                types.contains('sublocality_level_1'))) {
-          additional = component['long_name'];
-        }
-
-        // Highest priority
-        if (city.isEmpty && types.contains('locality')) {
-          city = component['long_name'];
-        }
-
-        // Second priority
-        else if (city.isEmpty && types.contains('postal_town')) {
-          city = component['long_name'];
-        }
-
-        // Third priority
-        else if (city.isEmpty &&
-            types.contains('administrative_area_level_3')) {
-          city = component['long_name'];
-        }
-
-        // Last priority
-        else if (city.isEmpty &&
-            types.contains('administrative_area_level_2')) {
-          city = component['long_name'];
-        }
-      }
-
       if (!mounted) return;
+
+      final a = result.address;
 
       setState(() {
         _pinnedLat = lat;
         _pinnedLng = lng;
 
-        _pinnedAddress = formattedAddress;
+        _pinnedAddress = result.formattedAddress;
 
         _updatingVenueProgrammatically = true;
-        _venueController.text = venue.isNotEmpty ? venue : formattedAddress;
+        _venueController.text =
+            a.venue.isNotEmpty ? a.venue : result.formattedAddress;
         _updatingVenueProgrammatically = false;
 
         if (_additionalAddressController.text.trim().isEmpty) {
-          _additionalAddressController.text = additional;
+          _additionalAddressController.text = a.additional;
         }
 
-        String normalize(String value) {
-          return value
-              .toLowerCase()
-              .replaceAll(' division', '')
-              .replaceAll(' district', '')
-              .replaceAll(' municipal corporation', '')
-              .trim();
-        }
-
-        final normalizedCity = normalize(city);
-
-        final allCities = LocationConstants.stateCities.values
-            .expand((cities) => cities)
-            .toList();
-
-        final matchedCity = allCities.firstWhere(
-          (c) {
-            final item = normalize(c);
-
-            return item == normalizedCity ||
-                item.contains(normalizedCity) ||
-                normalizedCity.contains(item);
-          },
-          orElse: () => '',
+        _matchLocationParts(
+          countryIso: a.countryIso,
+          adminArea1: a.adminArea1,
+          city: a.city,
         );
-
-        if (matchedCity.isNotEmpty) {
-          _selectedCity = matchedCity;
-          _selectedState = _stateForCity(matchedCity);
-        }
       });
     } catch (e) {
       debugPrint('Reverse geocode error: $e');
@@ -1643,13 +1631,32 @@ Future<void> _pickTime() async {
                               children: [
                                 const _Label('Country'),
                                 const SizedBox(height: 8),
-                                TextFormField(
-                                  initialValue: 'India',
-                                  enabled: false,
-                                  style: TheyDiTextStyles.bodyMedium,
-                                  decoration: const InputDecoration(
-                                    prefixIcon: Icon(Icons.flag_outlined),
-                                  ),
+                                _DropdownField<String>(
+                                  hint: 'Select country',
+                                  value: _country.name,
+                                  items: CountryConstants.all
+                                      .map((c) => DropdownMenuItem<String>(
+                                            value: c.name,
+                                            child: Text(
+                                              c.name,
+                                              style:
+                                                  TheyDiTextStyles.bodyMedium,
+                                              overflow: TextOverflow.ellipsis,
+                                            ),
+                                          ))
+                                      .toList(),
+                                  onChanged: (v) {
+                                    if (v == null || v == _country.name) return;
+                                    setState(() {
+                                      _country = CountryConstants.byName(v);
+                                      _selectedState = null;
+                                      _selectedCity = null;
+                                      _locRev++;
+                                      _placePredictions = [];
+                                      _showPredictions = false;
+                                    });
+                                  },
+                                  icon: Icons.flag_outlined,
                                 ),
                               ],
                             ),
@@ -1676,7 +1683,7 @@ Future<void> _pickTime() async {
                             const SizedBox(width: 8),
                             Expanded(
                               child: Text(
-                                'Select State below to pin this venue on the map',
+                                'Select ${_country.stateLabel} below to pin this venue on the map',
                                 style: TheyDiTextStyles.caption.copyWith(
                                     color: TheyDiColors.primary, fontSize: 11),
                               ),
@@ -1695,12 +1702,13 @@ Future<void> _pickTime() async {
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                const _Label('State'),
+                                _Label(_country.stateLabel),
                                 const SizedBox(height: 8),
-                                _DropdownField<String>(
-                                  hint: 'Select state',
+                                _country.hasLists
+                                    ? _DropdownField<String>(
+                                  hint: 'Select ${_country.stateLabel.toLowerCase()}',
                                   value: _selectedState,
-                                  items: LocationConstants.states.map((s) {
+                                  items: _country.states.map((s) {
                                     return DropdownMenuItem<String>(
                                       value: s,
                                       child: Text(
@@ -1721,7 +1729,22 @@ Future<void> _pickTime() async {
                                     }
                                   },
                                   icon: Icons.map_outlined,
-                                ),
+                                )
+                                    : TextFormField(
+                                        key: ValueKey('state-$_locRev'),
+                                        initialValue: _selectedState ?? '',
+                                        style: TheyDiTextStyles.bodyMedium,
+                                        decoration: InputDecoration(
+                                          hintText:
+                                              'Enter ${_country.stateLabel.toLowerCase()}',
+                                          prefixIcon:
+                                              const Icon(Icons.map_outlined),
+                                        ),
+                                        onChanged: (v) {
+                                          final t = v.trim();
+                                          _selectedState = t.isEmpty ? null : t;
+                                        },
+                                      ),
                               ],
                             ),
                           ),
@@ -1732,12 +1755,13 @@ Future<void> _pickTime() async {
                               children: [
                                 const _Label('City'),
                                 const SizedBox(height: 8),
-                                _DropdownField<String>(
+                                _country.hasLists
+                                    ? _DropdownField<String>(
                                   hint: 'Select city',
                                   value: _selectedCity,
                                   items: (_selectedState == null
                                           ? <String>[]
-                                          : LocationConstants.stateCities[
+                                          : _country.stateCities[
                                                   _selectedState] ??
                                               [])
                                       .map((city) => DropdownMenuItem<String>(
@@ -1753,7 +1777,21 @@ Future<void> _pickTime() async {
                                     setState(() => _selectedCity = v);
                                   },
                                   icon: Icons.location_city_outlined,
-                                ),
+                                )
+                                    : TextFormField(
+                                        key: ValueKey('city-$_locRev'),
+                                        initialValue: _selectedCity ?? '',
+                                        style: TheyDiTextStyles.bodyMedium,
+                                        decoration: const InputDecoration(
+                                          hintText: 'Enter city',
+                                          prefixIcon: Icon(
+                                              Icons.location_city_outlined),
+                                        ),
+                                        onChanged: (v) {
+                                          final t = v.trim();
+                                          _selectedCity = t.isEmpty ? null : t;
+                                        },
+                                      ),
                               ],
                             ),
                           ),
