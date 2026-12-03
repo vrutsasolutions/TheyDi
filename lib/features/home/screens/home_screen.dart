@@ -9,6 +9,7 @@ import 'dart:math' as math;
 import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 
+import '../../../core/constants/country_constants.dart';
 import '../../../core/services/guest_mode_provider.dart';
 import '../../../core/router/app_routes.dart';
 import '../../../core/services/location_service.dart';
@@ -771,7 +772,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                           Row(mainAxisSize: MainAxisSize.min, children: [
                             Icon(Icons.location_on, size: iconSize, color: TheyDiColors.primary),
                             const SizedBox(width: 3),
-                            Text(userCity.isNotEmpty ? '$userCity, India' : 'All Cities',
+                            Text(userCity.isNotEmpty ? '$userCity, ${CountryConstants.uae.allCities.any((c) => c.toLowerCase() == userCity.toLowerCase()) ? 'UAE' : 'India'}' : 'All Cities',
                                 style: TheyDiTextStyles.caption.copyWith(fontSize: fontSize, color: TheyDiColors.primary, fontWeight: FontWeight.w600)),
                             const SizedBox(width: 4),
                             if (_locationLoading)

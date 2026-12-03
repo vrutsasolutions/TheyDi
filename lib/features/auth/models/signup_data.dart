@@ -5,6 +5,7 @@ class SignupData {
   String password;
   String name;
   String city;
+  String country; // 'India' | 'United Arab Emirates'
   String displayName;
   String username; // ← NEW: unique @username
   String bio;
@@ -28,6 +29,7 @@ class SignupData {
     required this.password,
     required this.name,
     this.city = '',
+    this.country = 'India',
     this.displayName = '',
     this.username = '',
     this.bio = '',
@@ -63,6 +65,7 @@ class SignupData {
       'displayName': displayName.isNotEmpty ? displayName : name,
       'username': username.toLowerCase(),
       'city': city,
+      'country': country,
       'bio': bio,
       'interests': interests,
       'dateOfBirth':

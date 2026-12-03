@@ -318,7 +318,8 @@ Zambia|ZM
 Zimbabwe|ZW
 """;
 
-  static final List<CountryConfig> _others = _worldData
+  /// Full world list — kept for future expansion, NOT shown anywhere for now.
+  static final List<CountryConfig> world = _worldData
       .split('\n')
       .map((l) => l.trim())
       .where((l) => l.contains('|'))
@@ -338,8 +339,15 @@ Zimbabwe|ZW
       .toList()
     ..sort((a, b) => a.name.compareTo(b.name));
 
-  /// Every selectable country: India and UAE first (curated), then the rest.
-  static final List<CountryConfig> all = [india, uae, ..._others];
+  /// Selectable countries. Only India and UAE for now.
+  /// To open up more later, add them here (e.g. `...world`).
+  static final List<CountryConfig> all = [india, uae];
+
+  /// Cities selectable when editing a profile: all Indian cities + UAE cities.
+  static List<String> get editProfileCities => <String>{
+        ...LocationConstants.editProfileCities,
+        ...uae.allCities,
+      }.toList();
 
   /// Default country filter for Places search when none is given.
   /// Google allows at most 5 codes, so this is only the curated countries;

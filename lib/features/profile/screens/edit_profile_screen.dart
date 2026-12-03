@@ -6,7 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:image_picker/image_picker.dart';
 
-import '../../../core/constants/location_constants.dart';
+import '../../../core/constants/country_constants.dart';
 import '../../../core/constants/profile_constants.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/services/cloudflare_upload.dart';
@@ -77,7 +77,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
         if (ProfileConstants.genderOptions.contains(gender)) _selectedGender = gender;
 
         final city = data['city'] as String? ?? '';
-        if (city.isNotEmpty && LocationConstants.editProfileCities.contains(city)) _selectedCity = city;
+        if (city.isNotEmpty && CountryConstants.editProfileCities.contains(city)) _selectedCity = city;
 
         _existingPhotoUrl = (data['profileImageUrl'] as String?) ??
             (data['photoUrl'] as String?) ??
@@ -505,7 +505,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
                         style: const TextStyle(color: _textColor, fontSize: 14),
                         icon: const Icon(Icons.keyboard_arrow_down,
                             color: _hintColor),
-                        items: LocationConstants.editProfileCities
+                        items: CountryConstants.editProfileCities
                             .map((c) => DropdownMenuItem(
                                 value: c,
                                 child: Text(c,

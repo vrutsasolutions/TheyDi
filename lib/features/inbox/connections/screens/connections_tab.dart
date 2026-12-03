@@ -5,6 +5,7 @@ import 'package:flutter_animate/flutter_animate.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../../../core/constants/country_constants.dart';
 import '../../../../core/router/app_routes.dart';
 import '../../../../core/services/friends_service.dart';
 import '../../../../core/theme/app_theme.dart';
@@ -99,6 +100,16 @@ final sentRequestsProvider =
 // Just pulls a capped page of users and filters out anyone already
 // connected/pending in either direction; a real version would rank by
 // shared interests, city, mutual connections, etc.
+/// 'United Arab Emirates' or 'India' for a user doc. Uses the saved
+/// `country` field (new signups) and falls back to the city for older users.
+String _countryOf(Map<String, dynamic> user) {
+  final saved = (user['country'] as String?) ?? '';
+  if (saved.isNotEmpty) return saved;
+  final city = ((user['city'] as String?) ?? '').toLowerCase();
+  final isUae = CountryConstants.uae.allCities.any((c) => c.toLowerCase() == city);
+  return isUae ? CountryConstants.uae.name : CountryConstants.india.name;
+}
+
 final suggestionsProvider =
     StreamProvider.autoDispose<List<Map<String, dynamic>>>((ref) async* {
   final myUid = FirebaseAuth.instance.currentUser?.uid;
@@ -128,12 +139,20 @@ final suggestionsProvider =
     ...sentSnap.docs.map((d) => d.id),
   };
 
+  // Same country first: work out my country, then rank people from the
+  // same country (India / UAE) above everyone else.
+  final myDoc = await db.collection('users').doc(myUid).get();
+  final myCountry = _countryOf(myDoc.data() ?? const {});
+
   final candidatesSnap = await db.collection('users').limit(40).get();
-  final suggestions = candidatesSnap.docs
+  final candidates = candidatesSnap.docs
       .where((d) => !excluded.contains(d.id))
-      .take(15)
-      .map((d) => {'uid': d.id, ...d.data()})
+      .map((d) => <String, dynamic>{'uid': d.id, ...d.data()})
       .toList();
+  final sameCountry =
+      candidates.where((u) => _countryOf(u) == myCountry).toList();
+  final others = candidates.where((u) => _countryOf(u) != myCountry).toList();
+  final suggestions = [...sameCountry, ...others].take(15).toList();
 
   yield suggestions;
 });

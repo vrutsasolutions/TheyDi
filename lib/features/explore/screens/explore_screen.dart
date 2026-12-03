@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 
+import '../../../core/constants/country_constants.dart';
 import '../../../core/constants/event_constants.dart';
 import '../../../core/router/app_routes.dart';
 import '../../../core/services/guest_mode_provider.dart';
@@ -71,7 +72,18 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
   // Popular cities shown as a quick-pick strip. Tapping one scopes the
   // whole screen to that city (same mechanism as picking a city from the
   // Filters sheet).
-  static const List<String> _topCities = [
+  static const List<String> _uaeTopCities = [
+    'Dubai',
+    'Abu Dhabi',
+    'Sharjah',
+    'Al Ain',
+    'Ajman',
+    'Ras Al Khaimah',
+    'Fujairah',
+    'Umm Al Quwain',
+  ];
+
+  static const List<String> _indiaTopCities = [
     'Bangalore',
     'Mumbai',
     'Delhi',
@@ -89,6 +101,40 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
   // When true, ignore any selected city entirely and show events from
   // across India.
   bool _allIndia = false;
+
+  // Country picked in the dropdown. null = not picked yet, so it follows the
+  // signed-in user's own city (UAE city -> UAE, otherwise India).
+  CountryConfig? _countryOverride;
+
+  CountryConfig _effectiveCountry(String userCity) {
+    if (_countryOverride != null) return _countryOverride!;
+    if (userCity.isNotEmpty &&
+        CountryConstants.uae.allCities
+            .any((c) => c.toLowerCase() == userCity.toLowerCase())) {
+      return CountryConstants.uae;
+    }
+    return CountryConstants.india;
+  }
+
+  bool _isUae(CountryConfig c) => c.isoCode == CountryConstants.uae.isoCode;
+
+  String _short(CountryConfig c) => _isUae(c) ? 'UAE' : c.name;
+
+  bool _cityInUae(String city) => CountryConstants.uae.allCities
+      .any((c) => c.toLowerCase() == city.toLowerCase());
+
+  // Events carry no country field, so a city list decides: UAE events are
+  // those in a UAE city; everything else (all existing events) is India.
+  bool _inCountry(EventModel e, CountryConfig c) =>
+      _isUae(c) ? _cityInUae(e.city) : !_cityInUae(e.city);
+
+  void _selectCountry(CountryConfig c) {
+    setState(() {
+      _countryOverride = c;
+      _advancedFilters.city = null;
+      _allIndia = true; // start at "All <country>" until a city is picked
+    });
+  }
 
   void _selectCity(String city) {
     setState(() {
@@ -137,12 +183,15 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
   // city scoping — show everything". All India always wins; otherwise an
   // explicitly picked city wins; otherwise fall back to the user's own
   // city if we know it.
-  String? _resolveActiveCity(String userCity) {
+  String? _resolveActiveCity(String userCity, CountryConfig country) {
     if (_allIndia) return null;
-    if (_advancedFilters.city != null && _advancedFilters.city!.isNotEmpty) {
+    bool inCountry(String c) => _isUae(country) ? _cityInUae(c) : !_cityInUae(c);
+    if (_advancedFilters.city != null &&
+        _advancedFilters.city!.isNotEmpty &&
+        inCountry(_advancedFilters.city!)) {
       return _advancedFilters.city;
     }
-    return userCity.isNotEmpty ? userCity : null;
+    return (userCity.isNotEmpty && inCountry(userCity)) ? userCity : null;
   }
 
   // ── FIX: this now actually EXCLUDES events that don't match the
@@ -223,7 +272,7 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
   }
 
   List<EventModel> _applyQuickFilter(List<EventModel> events,
-      {String? activeCity}) {
+      {String? activeCity, required CountryConfig country}) {
     final DateTime now = DateTime.now();
     final DateTime today = DateTime(now.year, now.month, now.day);
     final DateTime weekLater = today.add(const Duration(days: 7));
@@ -236,6 +285,7 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
     // (unless we're in All India mode, where activeCity is null).
     final matching = events
         .where((e) =>
+            _inCountry(e, country) &&
             _matchesQuickFilter(e, today, weekLater) &&
             _matchesAdvancedFilters(e) &&
             (activeCity == null ||
@@ -312,9 +362,12 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
     final userCityAsync = ref.watch(_userCityProvider);
     final userCity = userCityAsync.asData?.value ?? '';
     final isGuest = kIsWeb && ref.watch(isGuestModeProvider);
-    final activeCity = _resolveActiveCity(userCity);
+    final country = _effectiveCountry(userCity);
+    final topCities = _isUae(country) ? _uaeTopCities : _indiaTopCities;
+    final activeCity = _resolveActiveCity(userCity, country);
     final showingAllIndia = activeCity == null;
-    final cityLabel = activeCity ?? 'All India';
+    final countryShort = _short(country);
+    final cityLabel = activeCity ?? 'All $countryShort';
 
     return Scaffold(
       body: Container(
@@ -370,7 +423,7 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
             ),
             data: (allEvents) {
               final filtered =
-                  _applyVibeFilter(_applyQuickFilter(allEvents, activeCity: activeCity));
+                  _applyVibeFilter(_applyQuickFilter(allEvents, activeCity: activeCity, country: country));
               final trending = _getTrending(filtered);
               final popular = _getMostPopular(filtered);
               final parties = _getHouseParties(filtered);
@@ -427,7 +480,7 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
                                   const SizedBox(width: 8),
                                   Expanded(
                                     child: Text(
-                                      'Search events across India...',
+                                      'Search events across $countryShort...',
                                       style:
                                           TheyDiTextStyles.bodySmall.copyWith(
                                         color: TheyDiColors.textMuted,
@@ -452,12 +505,49 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
 
                           const SizedBox(height: 14),
 
-                          // All India toggle — hidden for guests, who can
-                          // only browse All India (no city picking).
+                          // Country dropdown (India / UAE) — everyone.
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 12),
+                            margin: const EdgeInsets.only(bottom: 10),
+                            decoration: BoxDecoration(
+                              color: TheyDiColors.card,
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(color: TheyDiColors.divider),
+                            ),
+                            child: DropdownButtonHideUnderline(
+                              child: DropdownButton<String>(
+                                isExpanded: true,
+                                value: country.name,
+                                icon: const Icon(Icons.keyboard_arrow_down),
+                                items: CountryConstants.all
+                                    .map((c) => DropdownMenuItem(
+                                          value: c.name,
+                                          child: Row(children: [
+                                            const Icon(Icons.public,
+                                                size: 18,
+                                                color: TheyDiColors.primary),
+                                            const SizedBox(width: 8),
+                                            Text(c.name,
+                                                style: TheyDiTextStyles
+                                                    .bodyMedium),
+                                          ]),
+                                        ))
+                                    .toList(),
+                                onChanged: (v) {
+                                  if (v != null) {
+                                    _selectCountry(CountryConstants.byName(v));
+                                  }
+                                },
+                              ),
+                            ),
+                          ).animate(delay: 110.ms).fade(duration: 400.ms),
+
+                          // All <country> toggle — hidden for guests, who can
+                          // only browse the whole country (no city picking).
                           if (!isGuest)
                             Row(
                               children: [
-                                Text('All India',
+                                Text('All $countryShort',
                                     style: TheyDiTextStyles.labelMedium
                                         .copyWith(
                                             color: TheyDiColors.textSecondary)),
@@ -484,11 +574,11 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
                               height: 84,
                               child: ListView.separated(
                                 scrollDirection: Axis.horizontal,
-                                itemCount: _topCities.length,
+                                itemCount: topCities.length,
                                 separatorBuilder: (_, __) =>
                                     const SizedBox(width: 10),
                                 itemBuilder: (context, index) {
-                                  final city = _topCities[index];
+                                  final city = topCities[index];
                                   final isSelected =
                                       !showingAllIndia && activeCity == city;
                                   return _PressableScale(
@@ -543,7 +633,7 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
                                       color: TheyDiColors.textSecondary),
                                   const SizedBox(width: 6),
                                   Text(
-                                    'Browsing All India — sign in to filter by city',
+                                    'Browsing All $countryShort — sign in to filter by city',
                                     style: TheyDiTextStyles.labelSmall
                                         .copyWith(
                                             color:
@@ -574,7 +664,7 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
                             ),
                             child: Text(
                               showingAllIndia
-                                  ? 'Showing all experiences across India'
+                                  ? 'Showing all experiences across $countryShort'
                                   : 'Showing experiences in $activeCity',
                               style: TheyDiTextStyles.caption.copyWith(
                                 color: Colors.white,
@@ -753,6 +843,12 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
                                           if (filters.city != null &&
                                               filters.city!.isNotEmpty) {
                                             _allIndia = false;
+                                            // Picking a city from the other
+                                            // country switches the country.
+                                            _countryOverride =
+                                                _cityInUae(filters.city!)
+                                                    ? CountryConstants.uae
+                                                    : CountryConstants.india;
                                           }
                                           _advancedFilters.freeOnly =
                                               filters.freeOnly;
@@ -837,7 +933,7 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
                     SliverToBoxAdapter(
                       child: _HorizontalSection(
                         title: showingAllIndia
-                            ? 'Trending Across India'
+                            ? 'Trending Across $countryShort'
                             : 'Trending in $activeCity',
                         subtitle: 'Most popular upcoming events',
                         icon: Icons.local_fire_department,
@@ -866,7 +962,7 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
                         return SliverToBoxAdapter(
                           child: _ExploreCommunitySection(
                             title: showingAllIndia
-                                ? 'Communities Across India'
+                                ? 'Communities Across $countryShort'
                                 : 'Communities in $activeCity',
                             communities: comms.take(6).toList(),
                           ).animate(delay: 250.ms).fade(duration: 400.ms),
@@ -1759,9 +1855,11 @@ class _CityCardPhotoState extends State<_CityCardPhoto> {
             Image.asset(
               'assets/images/cities/$_slug.jpg',
               fit: BoxFit.cover,
+              cacheWidth: 300,
               errorBuilder: (_, __, ___) => Image.asset(
                 'assets/images/cities/$_slug.png',
                 fit: BoxFit.cover,
+                cacheWidth: 300,
                 errorBuilder: (_, __, ___) {
                   // Schedule state update outside build
                   WidgetsBinding.instance

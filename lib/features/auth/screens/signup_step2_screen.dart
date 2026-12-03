@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../../core/constants/country_constants.dart';
 import '../../../core/constants/location_constants.dart';
 import '../../../core/router/app_routes.dart';
 import '../../../core/theme/app_theme.dart';
@@ -19,8 +20,35 @@ class SignupStep2Screen extends StatefulWidget {
 class _SignupStep2ScreenState extends State<SignupStep2Screen> {
   final _searchController = TextEditingController();
   String _selectedCity = '';
+  CountryConfig _country = CountryConstants.india;
   List<String> _filtered = LocationConstants.primaryCities;
   List<String> _filteredOtherCities = LocationConstants.otherCities;
+
+  bool get _isIndia => _country.isoCode == CountryConstants.india.isoCode;
+
+  void _onCountryChanged(CountryConfig c) {
+    setState(() {
+      _country = c;
+      _selectedCity = '';
+      _searchController.clear();
+      widget.signupData.country = c.name;
+      _filtered = LocationConstants.primaryCities;
+      _filteredOtherCities = LocationConstants.otherCities;
+    });
+  }
+
+  /// UAE: emirate -> cities, filtered by the search box.
+  Map<String, List<String>> get _uaeGroups {
+    final q = _searchController.text.trim().toLowerCase();
+    final out = <String, List<String>>{};
+    for (final e in _country.states) {
+      final cities = (_country.stateCities[e] ?? const <String>[])
+          .where((c) => q.isEmpty || c.toLowerCase().contains(q) || e.toLowerCase().contains(q))
+          .toList();
+      if (cities.isNotEmpty) out[e] = cities;
+    }
+    return out;
+  }
 
   @override
   void dispose() {
@@ -190,6 +218,7 @@ class _SignupStep2ScreenState extends State<SignupStep2Screen> {
   void _onCityTap(String city) {
     setState(() => _selectedCity = city);
     widget.signupData.city = city;
+    widget.signupData.country = _country.name;
     context.push(AppRoutes.signupStep3, extra: widget.signupData);
   }
 
@@ -233,10 +262,62 @@ class _SignupStep2ScreenState extends State<SignupStep2Screen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text('Pick your city',
-                            style: TheyDiTextStyles.displayMedium)
-                        .animate()
-                        .fade(duration: 400.ms),
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        Expanded(
+                          child: Text(
+                              _isIndia
+                                  ? 'Pick your city'
+                                  : 'Pick your emirate & city',
+                              style: TheyDiTextStyles.displayMedium),
+                        ),
+                        const SizedBox(width: 12),
+                        Container(
+                          width: 130,
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                          decoration: BoxDecoration(
+                            color: TheyDiColors.cardLight,
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: TheyDiColors.divider),
+                          ),
+                          child: DropdownButtonHideUnderline(
+                            child: DropdownButton<String>(
+                              isExpanded: true,
+                              isDense: true,
+                              value: _country.name,
+                              icon: const Icon(Icons.keyboard_arrow_down,
+                                  size: 20),
+                              selectedItemBuilder: (_) => CountryConstants.all
+                                  .map((c) => Align(
+                                        alignment: Alignment.centerLeft,
+                                        child: Text(
+                                          c.isoCode == 'ae' ? 'UAE' : c.name,
+                                          style: TheyDiTextStyles.bodyMedium
+                                              .copyWith(
+                                                  fontWeight: FontWeight.w600),
+                                        ),
+                                      ))
+                                  .toList(),
+                              items: CountryConstants.all
+                                  .map((c) => DropdownMenuItem(
+                                        value: c.name,
+                                        child: Text(c.name,
+                                            style:
+                                                TheyDiTextStyles.bodyMedium),
+                                      ))
+                                  .toList(),
+                              onChanged: (v) {
+                                if (v != null) {
+                                  _onCountryChanged(
+                                      CountryConstants.byName(v));
+                                }
+                              },
+                            ),
+                          ),
+                        ).animate().fade(duration: 400.ms),
+                      ],
+                    ),
                     const SizedBox(height: 6),
                     Text('Step 2 of 5 — Where do you hang out?',
                             style: TheyDiTextStyles.bodySmall)
@@ -256,7 +337,10 @@ class _SignupStep2ScreenState extends State<SignupStep2Screen> {
                       ),
                       child: TextField(
                         controller: _searchController,
-                        onChanged: _onSearch,
+                        onChanged: (q) {
+                          _onSearch(q);
+                          if (!_isIndia) setState(() {});
+                        },
                         style: TheyDiTextStyles.bodyMedium,
                         decoration: InputDecoration(
                           filled: true,
@@ -291,6 +375,7 @@ class _SignupStep2ScreenState extends State<SignupStep2Screen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
+                      if (_isIndia) ...[
                       /// Popular Cities
                       Text(
                         "Popular Cities",
@@ -414,6 +499,46 @@ class _SignupStep2ScreenState extends State<SignupStep2Screen> {
                               .fade(duration: 200.ms);
                         },
                       ),
+                      ] else ...[
+                      for (final entry in _uaeGroups.entries) ...[
+                        Text(
+                          entry.key,
+                          style: TheyDiTextStyles.labelMedium.copyWith(
+                            fontSize: 18,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        for (final city in entry.value)
+                          InkWell(
+                            onTap: () => _onCityTap(city),
+                            borderRadius: BorderRadius.circular(10),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                  vertical: 14, horizontal: 4),
+                              decoration: const BoxDecoration(
+                                border: Border(
+                                  bottom: BorderSide(color: Color(0xFFEAEAEA)),
+                                ),
+                              ),
+                              child: Row(
+                                children: [
+                                  const Icon(Icons.location_on_outlined,
+                                      size: 16, color: TheyDiColors.textMuted),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Text(city,
+                                        style: TheyDiTextStyles.bodyMedium),
+                                  ),
+                                  const Icon(Icons.chevron_right,
+                                      size: 18, color: TheyDiColors.textMuted),
+                                ],
+                              ),
+                            ),
+                          ),
+                        const SizedBox(height: 20),
+                      ],
+                      ],
                     ],
                   ),
                 ),
