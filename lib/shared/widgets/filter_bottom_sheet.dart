@@ -156,6 +156,14 @@ class _FilterBottomSheetState extends State<FilterBottomSheet> {
     'Surat',
     'Chandigarh',
     'Indore',
+    // UAE
+    'Dubai',
+    'Abu Dhabi',
+    'Sharjah',
+    'Al Ain',
+    'Ajman',
+    'Ras Al Khaimah',
+    'Fujairah',
   ];
 
   @override
