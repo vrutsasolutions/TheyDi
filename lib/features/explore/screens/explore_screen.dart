@@ -72,15 +72,16 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
   // Popular cities shown as a quick-pick strip. Tapping one scopes the
   // whole screen to that city (same mechanism as picking a city from the
   // Filters sheet).
+  // UAE quick picks represent all seven emirates, matching the image cards
+  // shown during signup Step 2.
   static const List<String> _uaeTopCities = [
-    'Dubai',
     'Abu Dhabi',
+    'Dubai',
     'Sharjah',
-    'Al Ain',
     'Ajman',
+    'Umm Al Quwain',
     'Ras Al Khaimah',
     'Fujairah',
-    'Umm Al Quwain',
   ];
 
   static const List<String> _indiaTopCities = [
@@ -565,11 +566,19 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
 
                           if (!isGuest) const SizedBox(height: 10),
 
-                          // Top Cities — boxy tiles (each one's a slot for
-                          // a city photo later; for now just an icon +
-                          // name placeholder). Guests don't get this picker
-                          // at all — they always see All India.
-                          if (!isGuest)
+                          // India uses popular-city cards; UAE uses the seven
+                          // emirate region cards with matching destination photos.
+                          if (!isGuest) ...[
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 10, top: 2),
+                              child: Text(
+                                _isUae(country) ? 'UAE Regions' : 'Popular Cities',
+                                style: TheyDiTextStyles.labelMedium.copyWith(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
                             SizedBox(
                               height: 84,
                               child: ListView.separated(
@@ -614,6 +623,7 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
                                       // Reuses the same assets/images/cities/
                                       // slug mapping as signup_step2_screen.
                                       child: _CityCardPhoto(
+                                         key: ValueKey(city),
                                         city: city,
                                         isSelected: isSelected,
                                       ),
@@ -622,6 +632,7 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
                                 },
                               ),
                             ).animate(delay: 140.ms).fade(duration: 400.ms),
+                          ],
 
                           if (isGuest)
                             Padding(
@@ -1821,53 +1832,32 @@ class _PressableScaleState extends State<_PressableScale> {
 // Images live in assets/images/cities/<slug>.jpg (or .png).
 // Cities without a photo fall back to the icon-only layout.
 // No image files are duplicated — we reference the exact same assets.
-class _CityCardPhoto extends StatefulWidget {
+class _CityCardPhoto extends StatelessWidget {
   final String city;
   final bool isSelected;
-  const _CityCardPhoto({required this.city, required this.isSelected});
-  @override
-  State<_CityCardPhoto> createState() => _CityCardPhotoState();
-}
-
-class _CityCardPhotoState extends State<_CityCardPhoto> {
-  // false once both .jpg and .png have errored for this city
-  bool _hasPhoto = true;
+  const _CityCardPhoto({super.key, required this.city, required this.isSelected});
 
   String get _slug =>
-      widget.city.toLowerCase().trim().replaceAll(RegExp(r'\s+'), '_');
+      city.toLowerCase().trim().replaceAll(RegExp(r'\s+'), '_');
 
-  void _noPhoto() {
-    if (_hasPhoto && mounted) setState(() => _hasPhoto = false);
-  }
+  static const _extensions = ['jpg', 'png', 'webp', 'jpeg'];
 
-  @override
-  Widget build(BuildContext context) {
-    final isSelected = widget.isSelected;
-    final city = widget.city;
-
-    if (_hasPhoto) {
-      return ClipRRect(
-        borderRadius: BorderRadius.circular(16),
-        child: Stack(
+  Widget _buildPhoto(int index) {
+    final path = 'assets/images/cities/$_slug.${_extensions[index]}';
+    return Image.asset(
+      path,
+      width: double.infinity,
+      height: double.infinity,
+      fit: BoxFit.cover,
+      cacheWidth: 300,
+      frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
+        if (frame == null && !wasSynchronouslyLoaded) {
+          return _IconFallback(city: city, isSelected: isSelected);
+        }
+        return Stack(
           fit: StackFit.expand,
           children: [
-            // Try .jpg first, then .png, then fall back to icon layout
-            Image.asset(
-              'assets/images/cities/$_slug.jpg',
-              fit: BoxFit.cover,
-              cacheWidth: 300,
-              errorBuilder: (_, __, ___) => Image.asset(
-                'assets/images/cities/$_slug.png',
-                fit: BoxFit.cover,
-                cacheWidth: 300,
-                errorBuilder: (_, __, ___) {
-                  // Schedule state update outside build
-                  WidgetsBinding.instance
-                      .addPostFrameCallback((_) => _noPhoto());
-                  return _IconFallback(city: city, isSelected: isSelected);
-                },
-              ),
-            ),
+            child,
             // Gradient overlay — darker when selected
             Container(
               decoration: BoxDecoration(
@@ -1919,12 +1909,24 @@ class _CityCardPhotoState extends State<_CityCardPhoto> {
                 ),
               ),
           ],
-        ),
-      );
-    }
+        );
+      },
+      errorBuilder: (context, error, stackTrace) {
+        if (index + 1 < _extensions.length) {
+          return _buildPhoto(index + 1);
+        }
+        debugPrint('Explore: unable to load city image for $city ($path): $error');
+        return _IconFallback(city: city, isSelected: isSelected);
+      },
+    );
+  }
 
-    // No photo — icon-only fallback (original design)
-    return _IconFallback(city: city, isSelected: isSelected);
+  @override
+  Widget build(BuildContext context) {
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(16),
+      child: _buildPhoto(0),
+    );
   }
 }
 
