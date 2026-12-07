@@ -32,8 +32,12 @@ final _allIndiaEventsProvider =
 // specific city (rather than all of India) until they pick a different one
 // or flip on the All India toggle. Same source as the Home screen's city.
 // Communities stream for explore screen
-final _exploreCommunitiesProvider = StreamProvider.autoDispose.family<List<CommunityModel>, String?>((ref, city) {
-  return FirebaseFirestore.instance.collection('communities').snapshots().map((s) {
+final _exploreCommunitiesProvider = StreamProvider.autoDispose
+    .family<List<CommunityModel>, String?>((ref, city) {
+  return FirebaseFirestore.instance
+      .collection('communities')
+      .snapshots()
+      .map((s) {
     final all = s.docs.map((d) => CommunityModel.fromFirestore(d)).toList();
     if (city != null && city.isNotEmpty) {
       // Only show communities from this city
@@ -156,16 +160,19 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
       builder: (ctx) => AlertDialog(
         backgroundColor: TheyDiColors.card,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: Text('Sign in to filter', style: TheyDiTextStyles.headlineMedium),
+        title:
+            Text('Sign in to filter', style: TheyDiTextStyles.headlineMedium),
         content: Text(
           'Create a free account to filter events by city, category, price, and date.',
-          style: TheyDiTextStyles.bodyMedium.copyWith(color: TheyDiColors.textSecondary),
+          style: TheyDiTextStyles.bodyMedium
+              .copyWith(color: TheyDiColors.textSecondary),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(),
             child: Text('Not now',
-                style: TheyDiTextStyles.labelMedium.copyWith(color: TheyDiColors.textSecondary)),
+                style: TheyDiTextStyles.labelMedium
+                    .copyWith(color: TheyDiColors.textSecondary)),
           ),
           TextButton(
             onPressed: () {
@@ -173,7 +180,8 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
               context.go(AppRoutes.login);
             },
             child: Text('Sign In',
-                style: TheyDiTextStyles.labelMedium.copyWith(color: TheyDiColors.primary)),
+                style: TheyDiTextStyles.labelMedium
+                    .copyWith(color: TheyDiColors.primary)),
           ),
         ],
       ),
@@ -186,7 +194,8 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
   // city if we know it.
   String? _resolveActiveCity(String userCity, CountryConfig country) {
     if (_allIndia) return null;
-    bool inCountry(String c) => _isUae(country) ? _cityInUae(c) : !_cityInUae(c);
+    bool inCountry(String c) =>
+        _isUae(country) ? _cityInUae(c) : !_cityInUae(c);
     if (_advancedFilters.city != null &&
         _advancedFilters.city!.isNotEmpty &&
         inCountry(_advancedFilters.city!)) {
@@ -256,18 +265,22 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
 
   List<EventModel> _applyVibeFilter(List<EventModel> events) {
     if (_selectedVibe == 'Social') {
-      return events.where((e) =>
-          e.purpose.trim().toLowerCase() == 'social' ||
-          EventConstants.socialCategories
-              .map((c) => c.toLowerCase())
-              .contains(e.category.toLowerCase())).toList();
+      return events
+          .where((e) =>
+              e.purpose.trim().toLowerCase() == 'social' ||
+              EventConstants.socialCategories
+                  .map((c) => c.toLowerCase())
+                  .contains(e.category.toLowerCase()))
+          .toList();
     }
     if (_selectedVibe == 'Professional') {
-      return events.where((e) =>
-          e.purpose.trim().toLowerCase() == 'professional' ||
-          EventConstants.professionalCategories
-              .map((c) => c.toLowerCase())
-              .contains(e.category.toLowerCase())).toList();
+      return events
+          .where((e) =>
+              e.purpose.trim().toLowerCase() == 'professional' ||
+              EventConstants.professionalCategories
+                  .map((c) => c.toLowerCase())
+                  .contains(e.category.toLowerCase()))
+          .toList();
     }
     return events;
   }
@@ -393,7 +406,8 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    const Icon(Icons.cloud_off, color: TheyDiColors.textMuted, size: 32),
+                    const Icon(Icons.cloud_off,
+                        color: TheyDiColors.textMuted, size: 32),
                     const SizedBox(height: 12),
                     Text(
                       isGuest
@@ -407,7 +421,8 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
                       isGuest
                           ? 'Please check your connection, or sign in to continue.'
                           : 'Please check your connection and try again.',
-                      style: TheyDiTextStyles.caption.copyWith(color: TheyDiColors.textSecondary),
+                      style: TheyDiTextStyles.caption
+                          .copyWith(color: TheyDiColors.textSecondary),
                       textAlign: TextAlign.center,
                     ),
                     if (isGuest) ...[
@@ -415,7 +430,8 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
                       TextButton(
                         onPressed: () => context.go(AppRoutes.login),
                         child: Text('Sign In',
-                            style: TheyDiTextStyles.labelMedium.copyWith(color: TheyDiColors.primary)),
+                            style: TheyDiTextStyles.labelMedium
+                                .copyWith(color: TheyDiColors.primary)),
                       ),
                     ],
                   ],
@@ -423,8 +439,8 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
               ),
             ),
             data: (allEvents) {
-              final filtered =
-                  _applyVibeFilter(_applyQuickFilter(allEvents, activeCity: activeCity, country: country));
+              final filtered = _applyVibeFilter(_applyQuickFilter(allEvents,
+                  activeCity: activeCity, country: country));
               final trending = _getTrending(filtered);
               final popular = _getMostPopular(filtered);
               final parties = _getHouseParties(filtered);
@@ -449,7 +465,8 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
                                   showingAllIndia
                                       ? Icons.public
                                       : Icons.location_on,
-                                  size: 16, color: TheyDiColors.primary),
+                                  size: 16,
+                                  color: TheyDiColors.primary),
                               const SizedBox(width: 4),
                               Text(cityLabel,
                                   style: TheyDiTextStyles.caption.copyWith(
@@ -463,7 +480,7 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
 
                           const SizedBox(height: 16),
 
-                         // Search bar
+                          // Search bar
                           GestureDetector(
                             onTap: () => context.push(AppRoutes.search),
                             child: Container(
@@ -570,9 +587,12 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
                           // emirate region cards with matching destination photos.
                           if (!isGuest) ...[
                             Padding(
-                              padding: const EdgeInsets.only(bottom: 10, top: 2),
+                              padding:
+                                  const EdgeInsets.only(bottom: 10, top: 2),
                               child: Text(
-                                _isUae(country) ? 'UAE Regions' : 'Popular Cities',
+                                _isUae(country)
+                                    ? 'UAE Regions'
+                                    : 'Popular Cities',
                                 style: TheyDiTextStyles.labelMedium.copyWith(
                                   fontSize: 16,
                                   fontWeight: FontWeight.w700,
@@ -623,7 +643,7 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
                                       // Reuses the same assets/images/cities/
                                       // slug mapping as signup_step2_screen.
                                       child: _CityCardPhoto(
-                                         key: ValueKey(city),
+                                        key: ValueKey(city),
                                         city: city,
                                         isSelected: isSelected,
                                       ),
@@ -645,10 +665,8 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
                                   const SizedBox(width: 6),
                                   Text(
                                     'Browsing All $countryShort — sign in to filter by city',
-                                    style: TheyDiTextStyles.labelSmall
-                                        .copyWith(
-                                            color:
-                                                TheyDiColors.textSecondary),
+                                    style: TheyDiTextStyles.labelSmall.copyWith(
+                                        color: TheyDiColors.textSecondary),
                                   ),
                                 ],
                               ),
@@ -689,10 +707,12 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
                           // ── All / Social / Professional tabs ──
                           // Mobile: compact pills. Tablet+: banner cards.
                           Builder(builder: (context) {
-                            final isMobile = MediaQuery.of(context).size.width < 600;
+                            final isMobile =
+                                MediaQuery.of(context).size.width < 600;
                             if (isMobile) {
                               return Row(
-                                children: ['All', 'Social', 'Professional'].map((vibe) {
+                                children: ['All', 'Social', 'Professional']
+                                    .map((vibe) {
                                   final isSelected = _selectedVibe == vibe;
                                   final isAll = vibe == 'All';
                                   final isSocial = vibe == 'Social';
@@ -704,32 +724,52 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
                                   final isLast = vibe == 'Professional';
                                   return Expanded(
                                     child: Padding(
-                                      padding: EdgeInsets.only(right: isLast ? 0 : 8),
+                                      padding: EdgeInsets.only(
+                                          right: isLast ? 0 : 8),
                                       child: GestureDetector(
-                                        onTap: () => setState(() => _selectedVibe = vibe),
+                                        onTap: () => setState(
+                                            () => _selectedVibe = vibe),
                                         child: AnimatedContainer(
-                                          duration: const Duration(milliseconds: 180),
+                                          duration:
+                                              const Duration(milliseconds: 180),
                                           height: 38,
                                           decoration: BoxDecoration(
-                                            color: isSelected ? activeColor : TheyDiColors.card,
-                                            borderRadius: BorderRadius.circular(10),
+                                            color: isSelected
+                                                ? activeColor
+                                                : TheyDiColors.card,
+                                            borderRadius:
+                                                BorderRadius.circular(10),
                                             border: Border.all(
-                                              color: isSelected ? activeColor : TheyDiColors.divider,
+                                              color: isSelected
+                                                  ? activeColor
+                                                  : TheyDiColors.divider,
                                             ),
-                                            boxShadow: isSelected ? [
-                                              BoxShadow(
-                                                color: activeColor.withValues(alpha: 0.28),
-                                                blurRadius: 6,
-                                                offset: const Offset(0, 2),
-                                              )
-                                            ] : null,
+                                            boxShadow: isSelected
+                                                ? [
+                                                    BoxShadow(
+                                                      color: activeColor
+                                                          .withValues(
+                                                              alpha: 0.28),
+                                                      blurRadius: 6,
+                                                      offset:
+                                                          const Offset(0, 2),
+                                                    )
+                                                  ]
+                                                : null,
                                           ),
                                           child: Center(
                                             child: Text(vibe,
-                                                style: TheyDiTextStyles.labelMedium.copyWith(
-                                                    color: isSelected ? Colors.white : TheyDiColors.textSecondary,
-                                                    fontWeight: isSelected ? FontWeight.w700 : FontWeight.w400,
-                                                    fontSize: 12)),
+                                                style: TheyDiTextStyles
+                                                    .labelMedium
+                                                    .copyWith(
+                                                        color: isSelected
+                                                            ? Colors.white
+                                                            : TheyDiColors
+                                                                .textSecondary,
+                                                        fontWeight: isSelected
+                                                            ? FontWeight.w700
+                                                            : FontWeight.w400,
+                                                        fontSize: 12)),
                                           ),
                                         ),
                                       ),
@@ -740,15 +780,19 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
                             }
                             // Tablet/desktop: full banner cards
                             return Row(
-                              children: ['All', 'Social', 'Professional'].map((vibe) {
+                              children:
+                                  ['All', 'Social', 'Professional'].map((vibe) {
                                 final isSelected = _selectedVibe == vibe;
                                 final isLast = vibe == 'Professional';
                                 return Expanded(
                                   child: Padding(
-                                    padding: EdgeInsets.only(right: isLast ? 0 : 10),
+                                    padding:
+                                        EdgeInsets.only(right: isLast ? 0 : 10),
                                     child: GestureDetector(
-                                      onTap: () => setState(() => _selectedVibe = vibe),
-                                      child: _ExploreVibeBanner(tab: vibe, isSelected: isSelected),
+                                      onTap: () =>
+                                          setState(() => _selectedVibe = vibe),
+                                      child: _ExploreVibeBanner(
+                                          tab: vibe, isSelected: isSelected),
                                     ),
                                   ),
                                 );
@@ -888,17 +932,17 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
                                             ? TheyDiColors.primary
                                             : TheyDiColors.divider,
                                       ),
-                                      boxShadow: _advancedFilters
-                                              .hasActiveFilters
-                                          ? [
-                                              BoxShadow(
-                                                color: TheyDiColors.primary
-                                                    .withValues(alpha: 0.2),
-                                                blurRadius: 6,
-                                                offset: const Offset(0, 2),
-                                              ),
-                                            ]
-                                          : null,
+                                      boxShadow:
+                                          _advancedFilters.hasActiveFilters
+                                              ? [
+                                                  BoxShadow(
+                                                    color: TheyDiColors.primary
+                                                        .withValues(alpha: 0.2),
+                                                    blurRadius: 6,
+                                                    offset: const Offset(0, 2),
+                                                  ),
+                                                ]
+                                              : null,
                                     ),
                                     child: Row(
                                       children: [
@@ -955,21 +999,29 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
 
                   // Communities — real data filtered by city + vibe
                   Consumer(builder: (context, ref, _) {
-                    final commAsync = ref.watch(_exploreCommunitiesProvider(activeCity));
+                    final commAsync =
+                        ref.watch(_exploreCommunitiesProvider(activeCity));
                     return commAsync.when(
-                      loading: () => const SliverToBoxAdapter(child: SizedBox.shrink()),
-                      error: (_, __) => const SliverToBoxAdapter(child: SizedBox.shrink()),
+                      loading: () =>
+                          const SliverToBoxAdapter(child: SizedBox.shrink()),
+                      error: (_, __) =>
+                          const SliverToBoxAdapter(child: SizedBox.shrink()),
                       data: (allComms) {
                         // Filter by vibe
                         List<CommunityModel> comms = allComms;
                         if (_selectedVibe == 'Social') {
-                          comms = allComms.where((c) =>
-                              c.vibe.toLowerCase() == 'social').toList();
+                          comms = allComms
+                              .where((c) => c.vibe.toLowerCase() == 'social')
+                              .toList();
                         } else if (_selectedVibe == 'Professional') {
-                          comms = allComms.where((c) =>
-                              c.vibe.toLowerCase() == 'professional').toList();
+                          comms = allComms
+                              .where(
+                                  (c) => c.vibe.toLowerCase() == 'professional')
+                              .toList();
                         }
-                        if (comms.isEmpty) return const SliverToBoxAdapter(child: SizedBox.shrink());
+                        if (comms.isEmpty)
+                          return const SliverToBoxAdapter(
+                              child: SizedBox.shrink());
                         return SliverToBoxAdapter(
                           child: _ExploreCommunitySection(
                             title: showingAllIndia
@@ -1028,7 +1080,8 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
                               showingAllIndia
                                   ? Icons.public
                                   : Icons.location_on,
-                              size: 18, color: TheyDiColors.primary),
+                              size: 18,
+                              color: TheyDiColors.primary),
                           const SizedBox(width: 8),
                           Text(
                               showingAllIndia
@@ -1343,7 +1396,10 @@ class _HorizontalEventCardState extends State<_HorizontalEventCard> {
           borderRadius: BorderRadius.circular(16),
           border: Border.all(color: TheyDiColors.divider),
           boxShadow: [
-            BoxShadow(color: Colors.black.withValues(alpha: 0.05), blurRadius: 14, offset: const Offset(0, 5)),
+            BoxShadow(
+                color: Colors.black.withValues(alpha: 0.05),
+                blurRadius: 14,
+                offset: const Offset(0, 5)),
           ],
         ),
         child: Column(
@@ -1419,15 +1475,22 @@ class _HorizontalEventCardState extends State<_HorizontalEventCard> {
                     bottom: 6,
                     left: 6,
                     child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 6, vertical: 2),
                       decoration: BoxDecoration(
                         color: _kFemaleHostPink.withValues(alpha: 0.88),
                         borderRadius: BorderRadius.circular(10),
                       ),
-                      child: const Row(mainAxisSize: MainAxisSize.min, children: [
-                        Text('♀', style: TextStyle(fontSize: 9, color: Colors.white)),
+                      child:
+                          const Row(mainAxisSize: MainAxisSize.min, children: [
+                        Text('♀',
+                            style: TextStyle(fontSize: 9, color: Colors.white)),
                         SizedBox(width: 2),
-                        Text('Women-led', style: TextStyle(fontSize: 9, color: Colors.white, fontWeight: FontWeight.w600)),
+                        Text('Women-led',
+                            style: TextStyle(
+                                fontSize: 9,
+                                color: Colors.white,
+                                fontWeight: FontWeight.w600)),
                       ]),
                     ),
                   ),
@@ -1592,7 +1655,10 @@ class _ExploreEventCardState extends State<_ExploreEventCard> {
           borderRadius: BorderRadius.circular(14),
           border: Border.all(color: TheyDiColors.divider),
           boxShadow: [
-            BoxShadow(color: Colors.black.withValues(alpha: 0.04), blurRadius: 12, offset: const Offset(0, 4)),
+            BoxShadow(
+                color: Colors.black.withValues(alpha: 0.04),
+                blurRadius: 12,
+                offset: const Offset(0, 4)),
           ],
         ),
         child: Row(
@@ -1659,16 +1725,25 @@ class _ExploreEventCardState extends State<_ExploreEventCard> {
                   if (_isFemaleHost) ...[
                     const SizedBox(height: 3),
                     Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 7, vertical: 2),
                       decoration: BoxDecoration(
                         color: _kFemaleHostPink.withValues(alpha: 0.12),
                         borderRadius: BorderRadius.circular(8),
-                        border: Border.all(color: _kFemaleHostPink.withValues(alpha: 0.4)),
+                        border: Border.all(
+                            color: _kFemaleHostPink.withValues(alpha: 0.4)),
                       ),
-                      child: const Row(mainAxisSize: MainAxisSize.min, children: [
-                        Text('♀', style: TextStyle(fontSize: 9, color: _kFemaleHostPink)),
+                      child:
+                          const Row(mainAxisSize: MainAxisSize.min, children: [
+                        Text('♀',
+                            style: TextStyle(
+                                fontSize: 9, color: _kFemaleHostPink)),
                         SizedBox(width: 3),
-                        Text('Women-led', style: TextStyle(fontSize: 9, color: _kFemaleHostPink, fontWeight: FontWeight.w600)),
+                        Text('Women-led',
+                            style: TextStyle(
+                                fontSize: 9,
+                                color: _kFemaleHostPink,
+                                fontWeight: FontWeight.w600)),
                       ]),
                     ),
                   ],
@@ -1827,6 +1902,7 @@ class _PressableScaleState extends State<_PressableScale> {
     );
   }
 }
+
 // ── City card photo overlay ─────────────────────────────────────────────────
 // Mirrors the slug + fallback logic from signup_step2_screen.dart.
 // Images live in assets/images/cities/<slug>.jpg (or .png).
@@ -1835,10 +1911,10 @@ class _PressableScaleState extends State<_PressableScale> {
 class _CityCardPhoto extends StatelessWidget {
   final String city;
   final bool isSelected;
-  const _CityCardPhoto({super.key, required this.city, required this.isSelected});
+  const _CityCardPhoto(
+      {super.key, required this.city, required this.isSelected});
 
-  String get _slug =>
-      city.toLowerCase().trim().replaceAll(RegExp(r'\s+'), '_');
+  String get _slug => city.toLowerCase().trim().replaceAll(RegExp(r'\s+'), '_');
 
   static const _extensions = ['jpg', 'png', 'webp', 'jpeg'];
 
@@ -1888,8 +1964,7 @@ class _CityCardPhoto extends StatelessWidget {
                 overflow: TextOverflow.ellipsis,
                 style: TheyDiTextStyles.caption.copyWith(
                   color: Colors.white,
-                  fontWeight:
-                      isSelected ? FontWeight.w700 : FontWeight.w600,
+                  fontWeight: isSelected ? FontWeight.w700 : FontWeight.w600,
                   shadows: const [
                     Shadow(color: Colors.black54, blurRadius: 4),
                   ],
@@ -1904,8 +1979,8 @@ class _CityCardPhoto extends StatelessWidget {
                 child: CircleAvatar(
                   radius: 9,
                   backgroundColor: Colors.white,
-                  child: Icon(Icons.check,
-                      size: 11, color: TheyDiColors.primary),
+                  child:
+                      Icon(Icons.check, size: 11, color: TheyDiColors.primary),
                 ),
               ),
           ],
@@ -1915,7 +1990,8 @@ class _CityCardPhoto extends StatelessWidget {
         if (index + 1 < _extensions.length) {
           return _buildPhoto(index + 1);
         }
-        debugPrint('Explore: unable to load city image for $city ($path): $error');
+        debugPrint(
+            'Explore: unable to load city image for $city ($path): $error');
         return _IconFallback(city: city, isSelected: isSelected);
       },
     );
@@ -1960,8 +2036,7 @@ class _IconFallback extends StatelessWidget {
             overflow: TextOverflow.ellipsis,
             style: TheyDiTextStyles.caption.copyWith(
               color: isSelected ? Colors.white : TheyDiColors.textSecondary,
-              fontWeight:
-                  isSelected ? FontWeight.w700 : FontWeight.w600,
+              fontWeight: isSelected ? FontWeight.w700 : FontWeight.w600,
             ),
           ),
         ),
@@ -1987,7 +2062,9 @@ class _ExploreVibeBanner extends StatelessWidget {
             : const [Color(0xFF4C6FFF), Color(0xFF7B5CFA)];
     final glowColor = isAll
         ? const Color(0xFF10B981)
-        : isSocial ? const Color(0xFFFF7A59) : const Color(0xFF4C6FFF);
+        : isSocial
+            ? const Color(0xFFFF7A59)
+            : const Color(0xFF4C6FFF);
 
     return AnimatedContainer(
       duration: const Duration(milliseconds: 200),
@@ -2017,8 +2094,11 @@ class _ExploreVibeBanner extends StatelessWidget {
             right: -8,
             bottom: -8,
             child: Icon(
-                isAll ? Icons.explore_outlined
-                    : isSocial ? Icons.celebration_outlined : Icons.work_outline,
+                isAll
+                    ? Icons.explore_outlined
+                    : isSocial
+                        ? Icons.celebration_outlined
+                        : Icons.work_outline,
                 size: 64,
                 color: Colors.white.withValues(alpha: 0.18)),
           ),
@@ -2027,8 +2107,8 @@ class _ExploreVibeBanner extends StatelessWidget {
             child: Align(
               alignment: Alignment.bottomLeft,
               child: Text(tab,
-                  style: TheyDiTextStyles.headlineMedium
-                      .copyWith(color: Colors.white, fontWeight: FontWeight.w700)),
+                  style: TheyDiTextStyles.headlineMedium.copyWith(
+                      color: Colors.white, fontWeight: FontWeight.w700)),
             ),
           ),
           if (isSelected)

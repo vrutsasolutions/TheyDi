@@ -1,4 +1,3 @@
-
 import 'package:flutter/material.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:go_router/go_router.dart';
@@ -33,8 +32,7 @@ class _SignupStep2ScreenState extends State<SignupStep2Screen> {
 
   final Map<String, bool> _cityPhotoChecked = {};
 
-  bool get _isIndia =>
-      _country.isoCode == CountryConstants.india.isoCode;
+  bool get _isIndia => _country.isoCode == CountryConstants.india.isoCode;
 
   String _citySlug(String city) {
     return city.toLowerCase().trim().replaceAll(
@@ -173,9 +171,7 @@ class _SignupStep2ScreenState extends State<SignupStep2Screen> {
             Icon(
               Icons.location_city,
               size: 44,
-              color: isSelected
-                  ? Colors.white70
-                  : TheyDiColors.textMuted,
+              color: isSelected ? Colors.white70 : TheyDiColors.textMuted,
             ),
           const SizedBox(height: 10),
           Text(
@@ -289,17 +285,12 @@ class _SignupStep2ScreenState extends State<SignupStep2Screen> {
         duration: const Duration(milliseconds: 180),
         clipBehavior: Clip.antiAlias,
         decoration: BoxDecoration(
-          gradient: (!hasPhoto && isSelected)
-              ? TheyDiColors.gradientPrimary
-              : null,
-          color: (!hasPhoto && !isSelected)
-              ? TheyDiColors.card
-              : null,
+          gradient:
+              (!hasPhoto && isSelected) ? TheyDiColors.gradientPrimary : null,
+          color: (!hasPhoto && !isSelected) ? TheyDiColors.card : null,
           borderRadius: BorderRadius.circular(14),
           border: Border.all(
-            color: isSelected
-                ? const Color(0xFF12B76A)
-                : TheyDiColors.divider,
+            color: isSelected ? const Color(0xFF12B76A) : TheyDiColors.divider,
             width: isSelected ? 2.5 : 1,
           ),
           boxShadow: [
@@ -358,9 +349,7 @@ class _SignupStep2ScreenState extends State<SignupStep2Screen> {
           ],
         ),
       ),
-    )
-        .animate(delay: Duration(milliseconds: 15 * index))
-        .fade(duration: 200.ms);
+    ).animate(delay: Duration(milliseconds: 15 * index)).fade(duration: 200.ms);
   }
 
   Widget _buildIndiaSection() {
@@ -377,8 +366,7 @@ class _SignupStep2ScreenState extends State<SignupStep2Screen> {
         GridView.builder(
           shrinkWrap: true,
           physics: const NeverScrollableScrollPhysics(),
-          gridDelegate:
-              const SliverGridDelegateWithFixedCrossAxisCount(
+          gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
             crossAxisCount: 2,
             crossAxisSpacing: 12,
             mainAxisSpacing: 12,
@@ -483,8 +471,7 @@ class _SignupStep2ScreenState extends State<SignupStep2Screen> {
         GridView.builder(
           shrinkWrap: true,
           physics: const NeverScrollableScrollPhysics(),
-          gridDelegate:
-              const SliverGridDelegateWithFixedCrossAxisCount(
+          gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
             crossAxisCount: 2,
             crossAxisSpacing: 12,
             mainAxisSpacing: 12,
@@ -516,8 +503,7 @@ class _SignupStep2ScreenState extends State<SignupStep2Screen> {
             ),
           ),
           const SizedBox(height: 6),
-          for (final city in entry.value)
-            _buildOtherCity(city, 0),
+          for (final city in entry.value) _buildOtherCity(city, 0),
           const SizedBox(height: 18),
         ],
       ],
@@ -607,34 +593,29 @@ class _SignupStep2ScreenState extends State<SignupStep2Screen> {
                                 Icons.keyboard_arrow_down,
                                 size: 20,
                               ),
-                              selectedItemBuilder: (_) =>
-                                  CountryConstants.all
-                                      .map(
-                                        (country) => Align(
-                                          alignment:
-                                              Alignment.centerLeft,
-                                          child: Text(
-                                            country.isoCode == 'ae'
-                                                ? 'UAE'
-                                                : country.name,
-                                            style: TheyDiTextStyles
-                                                .bodyMedium
-                                                .copyWith(
-                                              fontWeight:
-                                                  FontWeight.w600,
-                                            ),
-                                          ),
+                              selectedItemBuilder: (_) => CountryConstants.all
+                                  .map(
+                                    (country) => Align(
+                                      alignment: Alignment.centerLeft,
+                                      child: Text(
+                                        country.isoCode == 'ae'
+                                            ? 'UAE'
+                                            : country.name,
+                                        style: TheyDiTextStyles.bodyMedium
+                                            .copyWith(
+                                          fontWeight: FontWeight.w600,
                                         ),
-                                      )
-                                      .toList(),
+                                      ),
+                                    ),
+                                  )
+                                  .toList(),
                               items: CountryConstants.all
                                   .map(
                                     (country) => DropdownMenuItem(
                                       value: country.name,
                                       child: Text(
                                         country.name,
-                                        style: TheyDiTextStyles
-                                            .bodyMedium,
+                                        style: TheyDiTextStyles.bodyMedium,
                                       ),
                                     ),
                                   )
@@ -655,9 +636,7 @@ class _SignupStep2ScreenState extends State<SignupStep2Screen> {
                     Text(
                       'Step 2 of 5 — Where do you hang out?',
                       style: TheyDiTextStyles.bodySmall,
-                    )
-                        .animate(delay: 80.ms)
-                        .fade(duration: 300.ms),
+                    ).animate(delay: 80.ms).fade(duration: 300.ms),
                     const SizedBox(height: 20),
                     Container(
                       decoration: BoxDecoration(
@@ -684,8 +663,7 @@ class _SignupStep2ScreenState extends State<SignupStep2Screen> {
                             Icons.search,
                             size: 20,
                           ),
-                          contentPadding:
-                              const EdgeInsets.symmetric(
+                          contentPadding: const EdgeInsets.symmetric(
                             horizontal: 16,
                             vertical: 12,
                           ),
@@ -719,9 +697,7 @@ class _SignupStep2ScreenState extends State<SignupStep2Screen> {
                     24,
                     24,
                   ),
-                  child: _isIndia
-                      ? _buildIndiaSection()
-                      : _buildUaeSection(),
+                  child: _isIndia ? _buildIndiaSection() : _buildUaeSection(),
                 ),
               ),
             ],
