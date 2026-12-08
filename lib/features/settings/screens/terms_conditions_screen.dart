@@ -226,6 +226,19 @@ class TermsConditionsScreen extends StatelessWidget {
               "We do not warrant that the Platform will be uninterrupted, error-free, secure, or virus-free.",
               "We do not verify professional credentials, organizational claims, or the accuracy of user-provided professional identity information. Users rely on such information at their own discretion.",
               "To the maximum extent permitted by law, we are not liable for indirect or consequential damages, loss of profits/data/goodwill, personal injury or death arising from experience attendance, actions of Hosts/Attendees/Organizations/community members/third parties, unauthorised data access despite reasonable security, or third-party payment failures.",
+              // ⚠️ TODO(legal) — JURISDICTION-SPECIFIC, NOT YET UPDATED FOR UAE.
+              //
+              // Two problems a UAE user will hit on this screen:
+              //   1. The liability cap is stated in rupees only. The AED
+              //      equivalent is a legal decision about what the cap
+              //      should be in that market, not a currency conversion,
+              //      so it has been left alone rather than guessed at.
+              //   2. The line below asserts Indian law applies to every
+              //      user, which is not correct for a UAE user and depends
+              //      on where the operating entity is established.
+              //
+              // Both need a lawyer who knows the corporate structure. Do
+              // not auto-translate or auto-convert these.
               "Our total aggregate liability to you for any claim shall not exceed the fees you paid us in the 3 months preceding the claim, or ₹5,000, whichever is lower.",
               "Nothing in these Terms excludes liability that cannot be excluded under applicable Indian law.",
             ]),

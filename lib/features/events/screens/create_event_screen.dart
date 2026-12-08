@@ -26,6 +26,10 @@ import '../../../core/services/face_verification_service.dart';
 import '../../../core/router/app_routes.dart';
 import '../../../core/constants/event_constants.dart';
 import '../../../core/constants/country_constants.dart';
+import '../../../core/constants/region_constants.dart';
+import '../../../core/services/currency_service.dart';
+import '../../../core/services/market_service.dart';
+import '../../../core/services/region_service.dart';
 import '../../../features/profile/screens/personal_details_screen.dart';
 import '../../inbox/circles/screens/create_circle_screen.dart';
 import '../screens/qr_checkin_ready_screen.dart';
@@ -145,6 +149,48 @@ class _CreateEventScreenState extends ConsumerState<CreateEventScreen> {
   CountryConfig _country = CountryConstants.india;
   String get _selectedCountry => _country.name;
 
+  /// The money/tax side of whatever country is selected above. Derived from
+  /// `_country`, so the two can never drift apart — changing the dropdown
+  /// changes the currency symbol, the price validator and the currencyCode
+  /// written to Firestore in one move.
+  RegionConfig get _region => RegionService.financialFor(_country);
+
+  // ── Market configuration ─────────────────────────────────────────────────
+  //
+  // The market is the COMMERCIAL configuration this account runs under, and
+  // it is a different thing from `_country` above (which is where the event
+  // takes place). India is a full market; the UAE is free-only.
+  //
+  // Starts as null while the profile loads. Until it resolves the paid
+  // controls stay hidden, because showing a price field and then taking it
+  // away a moment later is worse than showing it slightly late.
+  RegionConfig? _market;
+
+  /// Countries this account may create events in: its own market, plus any
+  /// ISO codes an admin has explicitly approved on the profile.
+  List<CountryConfig> _allowedCountries = const [];
+
+  /// Whether a price may be put on an event here. Both the account's market
+  /// and the event's country have to permit it.
+  ///
+  /// Defaults to FALSE while the market is still loading — the safe
+  /// direction. This only governs what is rendered; Firestore rules and the
+  /// Cloud Functions enforce the same rule independently.
+  bool get _paidEventsAllowed {
+    final market = _market;
+    if (market == null) return false;
+    return MarketService.canCreatePaidEvent(
+      market: market,
+      eventRegion: _region,
+    );
+  }
+
+  /// Whether THIS event actually carries a price: the host chose paid AND
+  /// the market permits it. Every pricing field written to Firestore reads
+  /// this rather than `_isFree`, so a stale toggle can never produce a priced
+  /// event in a free-only market.
+  bool get _chargeable => _paidEventsAllowed && !_isFree;
+
   DateTime? _selectedDate;
   TimeOfDay? _selectedTime;
   bool _isFree = true;
@@ -176,6 +222,7 @@ class _CreateEventScreenState extends ConsumerState<CreateEventScreen> {
   void initState() {
     super.initState();
     _loadUserAge();
+    _loadMarket();
     _venueController.addListener(_onVenueChanged);
 
     // Pre-fill title and description if provided by Darla AI
@@ -518,6 +565,82 @@ class _CreateEventScreenState extends ConsumerState<CreateEventScreen> {
     } catch (_) {}
   }
 
+  // ── Market configuration ─────────────────────────────────────────────────
+
+  /// Loads the account's market and the countries it may create events in,
+  /// then snaps the country dropdown to a permitted value.
+  ///
+  /// Reads the same profile document `_loadUserAge` reads. They are kept as
+  /// separate calls rather than merged because they fail independently: an
+  /// unreadable date of birth must not stop the market resolving, and the
+  /// market is the one that decides what the form renders.
+  Future<void> _loadMarket() async {
+    Map<String, dynamic>? data;
+    try {
+      final uid = FirebaseAuth.instance.currentUser?.uid;
+      if (uid != null) {
+        final doc =
+            await FirebaseFirestore.instance.collection('users').doc(uid).get();
+        data = doc.data();
+      }
+    } catch (_) {
+      // Leave `data` null — MarketService falls back to India, which is
+      // where every account that predates UAE support already sits.
+    }
+    if (!mounted) return;
+
+    final market = MarketService.marketFromUserData(data);
+    final allowedRegions = MarketService.allowedEventRegions(data);
+    final allowedCountries = allowedRegions
+        .map(RegionService.geographyFor)
+        .toList();
+
+    setState(() {
+      _market = market;
+      _allowedCountries = allowedCountries;
+
+      // Snap the dropdown to a country this account may actually use. For
+      // the overwhelming majority of accounts that is their only option.
+      final currentAllowed =
+          allowedCountries.any((c) => c.isoCode == _country.isoCode);
+      if (!currentAllowed && allowedCountries.isNotEmpty) {
+        _country = allowedCountries.first;
+        // The state/city lists belong to the previous country, so clear
+        // them rather than leaving a Karnataka district under Dubai.
+        _selectedState = null;
+        _selectedCity = null;
+        _locRev++;
+      }
+
+      // A free-only market has no paid option at all, so force the event
+      // free and clear any price that was typed before the market resolved.
+      if (!_paidEventsAllowed) {
+        _isFree = true;
+        _priceController.text = '0';
+      }
+    });
+  }
+
+  /// Called when the country dropdown changes, so the paid controls follow
+  /// the newly selected country in the same frame.
+  void _onEventCountryChanged(CountryConfig next) {
+    setState(() {
+      _country = next;
+      // The state/city lists and any in-flight place predictions belong to
+      // the previous country, so clear them rather than leaving a Karnataka
+      // district or a Chennai suggestion under Dubai.
+      _selectedState = null;
+      _selectedCity = null;
+      _locRev++;
+      _placePredictions = [];
+      _showPredictions = false;
+      if (!_paidEventsAllowed) {
+        _isFree = true;
+        _priceController.text = '0';
+      }
+    });
+  }
+
   // ── Date picker (FIXED) ───────────────────────────────────────────────────
   Future<void> _pickDate() async {
     final picked = await showDatePicker(
@@ -808,7 +931,10 @@ Future<void> _pickTime() async {
       if (!mounted) return;
       final nowVerified = await FaceVerificationService.isUserVerified(uid);
       if (nowVerified && mounted) {
-        if (_isFree) {
+        // Payout setup is only needed when the event will actually take
+        // money. In a free-only market no event ever does, so the host is
+        // never asked for bank details.
+        if (!_chargeable) {
           _submit();
         } else {
           final payoutReady = await _ensurePayoutSetup(uid);
@@ -820,7 +946,7 @@ Future<void> _pickTime() async {
       return;
     }
 
-    if (_isFree) {
+    if (!_chargeable) {
       _submit();
     } else {
       final payoutReady = await _ensurePayoutSetup(uid);
@@ -863,6 +989,40 @@ Future<void> _pickTime() async {
       _showError('Please set a location for your event');
       return;
     }
+
+    // ── Location must match the selected country (spec §3) ────────────────
+    //
+    // Validated against the PINNED COORDINATES, not the typed address, which
+    // is free text a host can put anything into. Firestore rules check the
+    // same bounds, so this is here to fail fast with a readable message
+    // rather than after a round trip with a permission error.
+    //
+    // The bounds are coarse: they catch a venue pinned in Mumbai but filed
+    // as Dubai, and do not resolve precise borders.
+    if (!MarketService.coordinatesInsideRegion(
+      region: _region,
+      lat: _pinnedLat,
+      lng: _pinnedLng,
+    )) {
+      _showError(MarketService.coordinateMismatchMessage(_region));
+      return;
+    }
+
+    // Belt and braces on the market itself. The dropdown only offers
+    // permitted countries, but a selection made before the market resolved
+    // would otherwise reach Firestore and come back as a bare permission
+    // error the host cannot interpret.
+    final market = _market;
+    if (market != null &&
+        _allowedCountries.isNotEmpty &&
+        !_allowedCountries.any((c) => c.isoCode == _country.isoCode)) {
+      _showError(MarketService.outsideMarketMessage(
+        market: market,
+        attempted: _region,
+      ));
+      return;
+    }
+
     if (_eventImages.isEmpty) {
       _showError('Please add at least one event image');
       return;
@@ -880,7 +1040,7 @@ Future<void> _pickTime() async {
           .doc(user.uid)
           .get();
 
-      if (!_isFree) {
+      if (_chargeable) {
         final data = userDoc.data() ?? {};
 
         final payoutSetupCompleted =
@@ -925,7 +1085,15 @@ Future<void> _pickTime() async {
         'description': _descController.text.trim(),
         'category': _selectedCategory ?? 'Other',
         'state': _selectedState ?? '',
+        'stateOrEmirate': _selectedState ?? '',
         'country': _selectedCountry,
+        // Canonical key. Everything downstream — pricing, the gateway
+        // router, the tax engine, the admin report — reads this, not the
+        // display name above.
+        'countryCode': _region.countryCode,
+        'currencyCode': _region.currencyCode,
+        'currencyExponent': _region.currencyExponent,
+        'timezone': _region.timezone,
         'city': _selectedCity ?? '',
         'venue': _venueController.text.trim(),
         'additionalAddress': _additionalAddressController.text.trim(),
@@ -937,9 +1105,30 @@ Future<void> _pickTime() async {
         'maxAttendees': int.tryParse(_maxAttendeesController.text) ?? 50,
         'attendeeUids': <String>[],
         'pendingUids': <String>[],
-        'isFree': _isFree,
-        'price':
-            _isFree ? 0.0 : (double.tryParse(_priceController.text) ?? 0.0),
+        // ── Pricing ─────────────────────────────────────────────────────
+        //
+        // `_chargeable` collapses two separate conditions into one: the host
+        // asked for a paid event, AND this market has paid events at all. In
+        // a free-only market the second is false, so all three fields below
+        // are written as free regardless of what is in the form state.
+        //
+        // Firestore rules re-check exactly this (isFree == true, price == 0,
+        // priceMinor == 0 for a free-only market) and reject the write
+        // otherwise, so the three fields can never disagree with each other
+        // or with the market.
+        'isFree': !_chargeable,
+        'price': _chargeable
+            ? (double.tryParse(_priceController.text) ?? 0.0)
+            : 0.0,
+        // Integer minor units (paise / fils) — the authoritative amount.
+        // `price` above stays for backward compatibility with existing
+        // readers and queries.
+        'priceMinor': _chargeable
+            ? Money.fromMajor(
+                double.tryParse(_priceController.text) ?? 0.0,
+                _region.currencyCode,
+              ).minor
+            : 0,
         'createdAt': FieldValue.serverTimestamp(),
         'latitude': _pinnedLat!,
         'longitude': _pinnedLng!,
@@ -1631,10 +1820,21 @@ Future<void> _pickTime() async {
                               children: [
                                 const _Label('Country'),
                                 const SizedBox(height: 8),
+                                // Only the countries this account may create
+                                // events in are offered (spec §3). For almost
+                                // every account that is exactly one, so the
+                                // dropdown shows a single, settled value
+                                // rather than a choice that would be refused
+                                // on save. Admin-granted exceptions add to
+                                // this list. Falls back to the full list only
+                                // while the market is still loading, so the
+                                // field is never empty.
                                 _DropdownField<String>(
                                   hint: 'Select country',
                                   value: _country.name,
-                                  items: CountryConstants.all
+                                  items: (_allowedCountries.isEmpty
+                                          ? CountryConstants.all
+                                          : _allowedCountries)
                                       .map((c) => DropdownMenuItem<String>(
                                             value: c.name,
                                             child: Text(
@@ -1647,14 +1847,8 @@ Future<void> _pickTime() async {
                                       .toList(),
                                   onChanged: (v) {
                                     if (v == null || v == _country.name) return;
-                                    setState(() {
-                                      _country = CountryConstants.byName(v);
-                                      _selectedState = null;
-                                      _selectedCity = null;
-                                      _locRev++;
-                                      _placePredictions = [];
-                                      _showPredictions = false;
-                                    });
+                                    _onEventCountryChanged(
+                                        CountryConstants.byName(v));
                                   },
                                   icon: Icons.flag_outlined,
                                 ),
@@ -2273,13 +2467,39 @@ Future<void> _pickTime() async {
                                   Text('Free Event',
                                       style: TheyDiTextStyles.bodyMedium)
                                 ]),
-                                Switch(
-                                    value: _isFree,
-                                    activeThumbColor: TheyDiColors.primary,
-                                    onChanged: (v) =>
-                                        setState(() => _isFree = v)),
+                                // In a free-only market there is nothing to
+                                // toggle. The Switch is rendered disabled and
+                                // locked on rather than removed, so the row
+                                // keeps the same height, the same label and
+                                // the same component as every other market —
+                                // it simply cannot be turned off.
+                                _paidEventsAllowed
+                                    ? Switch(
+                                        value: _isFree,
+                                        activeThumbColor: TheyDiColors.primary,
+                                        onChanged: (v) =>
+                                            setState(() => _isFree = v))
+                                    : Switch(
+                                        value: true,
+                                        activeThumbColor: TheyDiColors.primary,
+                                        onChanged: null),
                               ]),
-                          if (!_isFree) ...[
+                          // One line of plain explanation, in the existing
+                          // caption style, so a host is not left wondering
+                          // where the price field went.
+                          if (_market != null && !_paidEventsAllowed) ...[
+                            const SizedBox(height: 8),
+                            Align(
+                              alignment: Alignment.centerLeft,
+                              child: Text(
+                                MarketService.freeOnlyCreateEventNotice(
+                                    _region),
+                                style: TheyDiTextStyles.bodySmall.copyWith(
+                                    color: TheyDiColors.textSecondary),
+                              ),
+                            ),
+                          ],
+                          if (_paidEventsAllowed && !_isFree) ...[
                             const SizedBox(height: 12),
                             TextFormField(
                                 controller: _priceController,
@@ -2287,14 +2507,41 @@ Future<void> _pickTime() async {
                                 keyboardType:
                                     const TextInputType.numberWithOptions(
                                         decimal: true),
-                                decoration: const InputDecoration(
-                                    hintText: '299',
-                                    prefixIcon:
-                                        Icon(Icons.currency_rupee_outlined),
-                                    labelText: 'Price (₹)'),
+                                // Same InputDecoration, same icon slot, same
+                                // label position as before — only the glyph
+                                // and the currency code follow the selected
+                                // country.
+                                decoration: InputDecoration(
+                                    hintText: _region.isIndia ? '299' : '99',
+                                    prefixIcon: Icon(_region.isIndia
+                                        ? Icons.currency_rupee_outlined
+                                        : Icons.payments_outlined),
+                                    labelText:
+                                        'Price (${_region.currencySymbol})'),
                                 validator: (v) {
-                                  if (!_isFree && (v == null || v.isEmpty)) {
+                                  // Free, or a market that has no prices at
+                                  // all — nothing to validate either way.
+                                  if (_isFree || !_paidEventsAllowed) {
+                                    return null;
+                                  }
+                                  if (v == null || v.isEmpty) {
                                     return 'Enter a price';
+                                  }
+                                  final parsed = double.tryParse(v);
+                                  if (parsed == null || parsed <= 0) {
+                                    return 'Enter a valid price';
+                                  }
+                                  // Reject below the gateway's own floor here
+                                  // rather than letting the server bounce it
+                                  // after the whole form has been filled in.
+                                  final minor =
+                                      Money.fromMajor(parsed, _region.currencyCode)
+                                          .minor;
+                                  if (minor < _region.minChargeMinor) {
+                                    final min = _region.minChargeMinor /
+                                        _region.minorPerMajor;
+                                    return 'Minimum is ${_region.currencySymbol}'
+                                        '${min.toStringAsFixed(2)}';
                                   }
                                   return null;
                                 }),

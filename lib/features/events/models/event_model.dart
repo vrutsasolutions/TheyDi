@@ -1,5 +1,9 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 
+import '../../../core/constants/region_constants.dart';
+import '../../../core/services/currency_service.dart';
+import '../../../core/services/region_service.dart';
+
 class EventModel {
   final String id;
   final String title;
@@ -36,6 +40,26 @@ class EventModel {
   // Professional experiences (e.g. a company or club name). Not required.
   final String? organizedBy;
 
+  // ── Regional fields ───────────────────────────────────────────────────────
+  //
+  // `countryCode` is the canonical key ('IN' / 'AE'). `country` is kept as a
+  // display name because every pre-existing document has it and several
+  // screens read it directly. New writes set BOTH.
+  //
+  // `currencyCode` is stored on the event itself, not derived at read time,
+  // so an event priced in AED stays priced in AED no matter who opens it or
+  // where from. This is the single most important field in this change.
+  final String countryCode;
+  final String country;
+  final String stateOrEmirate;
+  final String currencyCode;
+  final int currencyExponent;
+
+  /// Integer minor units — fils for AED, paise for INR. Authoritative.
+  /// `price` (double) is retained so existing widgets keep compiling, but
+  /// every calculation should go through [priceMoney].
+  final int priceMinor;
+
   const EventModel({
     required this.id,
     required this.title,
@@ -64,7 +88,53 @@ class EventModel {
     this.additionalAddress,
     this.purpose = '',
     this.organizedBy,
+    this.countryCode = 'IN',
+    this.country = 'India',
+    this.stateOrEmirate = '',
+    this.currencyCode = 'INR',
+    this.currencyExponent = 2,
+    this.priceMinor = 0,
   });
+
+  // ── Regional getters ──────────────────────────────────────────────────────
+
+  /// The region this event belongs to — decides currency, location format
+  /// and local timezone.
+  RegionConfig get region =>
+      RegionConstants.byCode(countryCode) ??
+      RegionConstants.byCurrency(currencyCode) ??
+      RegionConstants.byLegacyName(country) ??
+      RegionConstants.fallback;
+
+  /// The ticket price as exact money. Prefers [priceMinor]; falls back to
+  /// the legacy double for documents written before this field existed.
+  Money get priceMoney => priceMinor > 0
+      ? Money.fromMinor(priceMinor, currencyCode)
+      : Money.fromMajor(price, currencyCode);
+
+  /// Ready-to-render price label: "₹250", "AED 90", or "FREE".
+  /// Replaces every hardcoded '₹${event.price.toInt()}' in the UI.
+  String get priceLabel =>
+      isFree ? 'FREE' : CurrencyService.format(priceMoney);
+
+  /// "Bengaluru, Karnataka, India" / "Dubai, Dubai, United Arab Emirates".
+  String get locationLabel => RegionService.formatLocation(
+        city: city,
+        stateOrEmirate: stateOrEmirate,
+        region: region,
+      );
+
+  /// Event start time in the event's OWN timezone, for display. Storage
+  /// stays UTC; this is the conversion at the edge.
+  ///
+  /// Both supported regions have fixed offsets with no daylight saving
+  /// (IST +05:30, GST +04:00), so this is exact without a tz database.
+  DateTime get localDateTime {
+    final offset = region.isUae
+        ? const Duration(hours: 4)
+        : const Duration(hours: 5, minutes: 30);
+    return dateTime.toUtc().add(offset);
+  }
 
   // ── Computed getters ────────────────────────────────────────────────────────
 
@@ -147,7 +217,23 @@ class EventModel {
   factory EventModel.fromFirestore(DocumentSnapshot doc) {
     final data = doc.data() as Map<String, dynamic>;
 
+    // Resolve the region ONCE, tolerating legacy documents that carry only
+    // a `country` display name — or nothing at all, in which case India is
+    // correct, because every event predating UAE support was an INR event.
+    final region = RegionService.eventRegionFromData(data);
+    final legacyPrice = (data['price'] ?? 0.0).toDouble();
+    final storedMinor = data['priceMinor'];
+
     return EventModel(
+      countryCode: region.countryCode,
+      country: (data['country'] as String?) ?? region.countryName,
+      stateOrEmirate:
+          (data['state'] as String?) ?? (data['stateOrEmirate'] as String?) ?? '',
+      currencyCode: region.currencyCode,
+      currencyExponent: region.currencyExponent,
+      priceMinor: storedMinor is int
+          ? storedMinor
+          : Money.fromMajor(legacyPrice, region.currencyCode).minor,
       id: doc.id,
       title: data['title'] ?? '',
       description: data['description'] ?? '',
@@ -215,6 +301,19 @@ class EventModel {
       'payoutProcessed': false,
       'purpose': purpose,
       'organizedBy': organizedBy,
+
+      // ── Regional fields ───────────────────────────────────────────────
+      // `countryCode` is what all new logic reads. `country` and `state`
+      // keep their existing names and values so no existing query, index
+      // or admin screen breaks.
+      'countryCode': region.countryCode,
+      'country': region.countryName,
+      'state': stateOrEmirate,
+      'stateOrEmirate': stateOrEmirate,
+      'currencyCode': region.currencyCode,
+      'currencyExponent': region.currencyExponent,
+      'priceMinor': priceMoney.minor,
+      'timezone': region.timezone,
     };
   }
 

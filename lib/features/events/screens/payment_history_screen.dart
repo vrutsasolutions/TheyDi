@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 
+import '../../../core/services/currency_service.dart';
 import '../../../core/theme/app_theme.dart';
 import '../models/booking_model.dart';
 
@@ -134,11 +135,19 @@ class _HistoryTab extends ConsumerWidget {
           return _buildEmptyState();
         }
 
-        // Calculate totals
-        final totalAmount = bookings
-            .where((b) => b.isConfirmed)
-            .fold(0.0, (sum, b) => sum + (isHost ? b.amount : b.totalAmount));
-        final totalBookings = bookings.where((b) => b.isConfirmed).length;
+        // Totals are grouped BY CURRENCY. INR and AED are never added
+        // into one figure — a combined number would be meaningless and
+        // would quietly misstate what a host actually earned.
+        final confirmed = bookings.where((b) => b.isConfirmed).toList();
+        final totals = CurrencyService.totalsByCurrency(
+          confirmed.map((b) => isHost ? b.amountMoney : b.totalAmountMoney),
+        );
+        final totalBookings = confirmed.length;
+
+        // One chip per currency. A host who only ever earned in rupees
+        // sees exactly the single chip they saw before.
+        final totalEntries = totals.entries.toList()
+          ..sort((a, b) => a.key.compareTo(b.key));
 
         return Column(
           children: [
@@ -147,11 +156,21 @@ class _HistoryTab extends ConsumerWidget {
               padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
               child: Row(
                 children: [
-                  _StatChip(
-                    label: isHost ? 'Total earned' : 'Total spent',
-                    value: '₹${totalAmount.toStringAsFixed(0)}',
-                  ),
-                  const SizedBox(width: 12),
+                  if (totalEntries.isEmpty)
+                    _StatChip(
+                      label: isHost ? 'Total earned' : 'Total spent',
+                      value: '0',
+                    )
+                  else
+                    for (final entry in totalEntries) ...[
+                      _StatChip(
+                        label: totalEntries.length == 1
+                            ? (isHost ? 'Total earned' : 'Total spent')
+                            : '${isHost ? 'Earned' : 'Spent'} (${entry.key})',
+                        value: CurrencyService.format(entry.value),
+                      ),
+                      const SizedBox(width: 12),
+                    ],
                   _StatChip(
                     label: 'Bookings',
                     value: totalBookings.toString(),
@@ -342,7 +361,7 @@ class _BookingCard extends StatelessWidget {
                 Text('Ticket amount',
                     style: TheyDiTextStyles.caption
                         .copyWith(color: TheyDiColors.textSecondary)),
-                Text('₹${booking.amount.toStringAsFixed(0)}',
+                Text(booking.amountLabel,
                     style: TheyDiTextStyles.caption),
               ],
             ),
@@ -353,7 +372,7 @@ class _BookingCard extends StatelessWidget {
                 Text('Platform cut (10%)',
                     style: TheyDiTextStyles.caption
                         .copyWith(color: TheyDiColors.textSecondary)),
-                Text('-₹${booking.platformFee.toStringAsFixed(0)}',
+                Text('-${booking.platformFeeLabel}',
                     style:
                         TheyDiTextStyles.caption.copyWith(color: Colors.red)),
               ],
@@ -366,7 +385,7 @@ class _BookingCard extends StatelessWidget {
                     style: TheyDiTextStyles.caption
                         .copyWith(color: TheyDiColors.textSecondary)),
                 Text(
-                  '₹${booking.amount.toStringAsFixed(0)} + ₹${booking.platformFee.toStringAsFixed(0)}',
+                  '${booking.amountLabel} + ${booking.platformFeeLabel}',
                   style: TheyDiTextStyles.caption,
                 ),
               ],
@@ -380,7 +399,9 @@ class _BookingCard extends StatelessWidget {
               Text(isHost ? 'Net Earnings' : 'Total Paid',
                   style: TheyDiTextStyles.labelMedium),
               Text(
-                '₹${(isHost ? (booking.amount - booking.platformFee) : booking.totalAmount).toStringAsFixed(0)}',
+                CurrencyService.format(isHost
+                    ? booking.hostNetMoney
+                    : booking.totalAmountMoney),
                 style: TheyDiTextStyles.labelLarge.copyWith(
                   color: booking.isConfirmed
                       ? Colors.green

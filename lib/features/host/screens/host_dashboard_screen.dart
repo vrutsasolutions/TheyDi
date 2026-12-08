@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 
+import '../../../core/services/currency_service.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../events/models/booking_model.dart';
 import '../../events/models/event_model.dart';
@@ -312,11 +313,26 @@ class _DashboardContent extends StatelessWidget {
     final totalAttendees =
         events.fold(0, (sum, e) => sum + e.attendeeUids.length);
     final confirmedBookings = bookings.where((b) => b.isConfirmed).toList();
-    final totalRevenue =
-        confirmedBookings.fold(0.0, (sum, b) => sum + b.amount);
-    final platformFees =
-        confirmedBookings.fold(0.0, (sum, b) => sum + b.platformFee);
-    final netEarnings = totalRevenue - platformFees;
+
+    // Earnings are grouped BY CURRENCY. A host with both INR and AED
+    // events sees two figures, never one meaningless sum. A host who only
+    // ever earned in rupees sees exactly what they saw before.
+    final revenueByCurrency = CurrencyService.totalsByCurrency(
+        confirmedBookings.map((b) => b.amountMoney));
+    final feesByCurrency = CurrencyService.totalsByCurrency(
+        confirmedBookings.map((b) => b.platformFeeMoney));
+    final netByCurrency = CurrencyService.totalsByCurrency(
+        confirmedBookings.map((b) => b.hostNetMoney));
+
+    final currencies = netByCurrency.keys.toList()..sort();
+    final primaryCurrency = currencies.isEmpty ? 'INR' : currencies.first;
+
+    String fmt(Map<String, Money> m, String cur) {
+      final v = m[cur];
+      return v == null
+          ? CurrencyService.formatAmount(0, cur)
+          : CurrencyService.format(v);
+    }
 
     // Upcoming vs past events
     final now = DateTime.now();
@@ -348,19 +364,30 @@ class _DashboardContent extends StatelessWidget {
                       TheyDiTextStyles.caption.copyWith(color: Colors.white70)),
               const SizedBox(height: 4),
               Text(
-                '₹${netEarnings.toStringAsFixed(0)}',
+                fmt(netByCurrency, primaryCurrency),
                 style: TheyDiTextStyles.displayLarge
                     .copyWith(color: Colors.white, fontSize: 36),
               ),
               const SizedBox(height: 12),
               Row(
                 children: [
-                  _miniStat('Revenue', '₹${totalRevenue.toStringAsFixed(0)}'),
+                  _miniStat('Revenue', fmt(revenueByCurrency, primaryCurrency)),
                   const SizedBox(width: 20),
                   _miniStat('Platform cut (-10%)',
-                      '₹${platformFees.toStringAsFixed(0)}'),
+                      fmt(feesByCurrency, primaryCurrency)),
                 ],
               ),
+              // Second and subsequent currencies get their own line rather
+              // than being folded into the figure above.
+              for (final cur in currencies.skip(1)) ...[
+                const SizedBox(height: 8),
+                Text(
+                  '${fmt(netByCurrency, cur)} net · '
+                  '${fmt(revenueByCurrency, cur)} revenue',
+                  style: TheyDiTextStyles.caption
+                      .copyWith(color: Colors.white70),
+                ),
+              ],
             ],
           ),
         ).animate(delay: 100.ms).fade(duration: 400.ms),
@@ -468,14 +495,18 @@ class _DashboardContent extends StatelessWidget {
           final isPast = event.dateTime.isBefore(now);
           final eventBookings =
               confirmedBookings.where((b) => b.eventId == event.id).toList();
+          // One event is always in one currency, so a plain sum is safe
+          // here — but the label must use that event's own currency.
           final eventRevenue =
               eventBookings.fold(0.0, (sum, b) => sum + b.amount);
+          final eventCurrency = event.currencyCode;
 
           return _EventPerformanceCard(
             event: event,
             isPast: isPast,
             bookingCount: eventBookings.length,
             revenue: eventRevenue,
+            currencyCode: eventCurrency,
           )
               .animate(delay: Duration(milliseconds: 300 + 50 * index))
               .fade(duration: 300.ms)
@@ -552,12 +583,14 @@ class _EventPerformanceCard extends StatelessWidget {
   final bool isPast;
   final int bookingCount;
   final double revenue;
+  final String currencyCode;
 
   const _EventPerformanceCard({
     required this.event,
     required this.isPast,
     required this.bookingCount,
     required this.revenue,
+    this.currencyCode = 'INR',
   });
 
   @override
@@ -650,7 +683,7 @@ class _EventPerformanceCard extends StatelessWidget {
                 Icon(Icons.currency_rupee,
                     size: 13, color: TheyDiColors.textMuted),
                 const SizedBox(width: 2),
-                Text('₹${revenue.toStringAsFixed(0)}',
+                Text(CurrencyService.formatAmount(revenue, currencyCode),
                     style:
                         TheyDiTextStyles.caption.copyWith(color: Colors.green)),
               ],

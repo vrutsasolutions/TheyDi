@@ -2,6 +2,7 @@ import 'package:cloud_functions/cloud_functions.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
+import '../../../core/services/currency_service.dart';
 import '../../../core/theme/app_theme.dart';
 
 class AdminReferralScreen extends StatefulWidget {
@@ -14,6 +15,12 @@ class AdminReferralScreen extends StatefulWidget {
 class _AdminReferralScreenState extends State<AdminReferralScreen> {
   List<Map<String, dynamic>> _records = [];
   Map<String, dynamic> _summary = {};
+
+  /// Currency the credit ledger totals are denominated in. Credits are
+  /// per-currency: an AED credit can never be spent on an INR booking.
+  /// Ledgers written before this field existed hold INR.
+  String get _creditCurrency =>
+      (_summary['currencyCode'] as String?)?.toUpperCase() ?? 'INR';
   bool _loading = true;
   String? _error;
 
@@ -112,10 +119,16 @@ class _AdminReferralScreenState extends State<AdminReferralScreen> {
                                     value: '${_summary['rewarded'] ?? 0}'),
                                 const SizedBox(width: 24),
                                 _Stat(label: 'Credit Issued',
-                                    value: '₹${(_summary['totalCreditIssued'] ?? 0).toStringAsFixed(2)}'),
+                                    value: CurrencyService.formatAmount(
+                                        (_summary['totalCreditIssued'] as num?) ?? 0,
+                                        _creditCurrency,
+                                        showDecimals: true)),
                                 const SizedBox(width: 24),
                                 _Stat(label: 'Credit Used',
-                                    value: '₹${(_summary['totalCreditUsed'] ?? 0).toStringAsFixed(2)}'),
+                                    value: CurrencyService.formatAmount(
+                                        (_summary['totalCreditUsed'] as num?) ?? 0,
+                                        _creditCurrency,
+                                        showDecimals: true)),
                               ],
                             ),
                           ),
@@ -176,6 +189,8 @@ class _RecordCard extends StatelessWidget {
     final reward = r['rewardStatus'] as String? ?? 'pending';
     final bookingAmt = (r['firstBookingAmount'] as num?)?.toDouble();
     final calcReward = (r['calculatedReward'] as num?)?.toDouble();
+    final bookingCurrency =
+        (r['currencyCode'] as String?)?.toUpperCase() ?? 'INR';
 
     return Container(
       margin: const EdgeInsets.only(bottom: 10),
@@ -227,12 +242,18 @@ class _RecordCard extends StatelessWidget {
               valueColor: statusColor(status)),
           _DataRow('Eligible At', fmt(r['eligibleAt'])),
           if (bookingAmt != null)
-            _DataRow('Booking Amount', '₹${bookingAmt.toStringAsFixed(2)}'),
+            _DataRow(
+                'Booking Amount',
+                CurrencyService.formatAmount(bookingAmt, bookingCurrency,
+                    showDecimals: true)),
           _DataRow('Milestone', r['milestoneKey'] ?? 'Not in milestone'),
           _DataRow('Reward Status', reward,
               valueColor: rewardColor(reward)),
           if (calcReward != null)
-            _DataRow('Calculated Reward', '₹${calcReward.toStringAsFixed(2)}',
+            _DataRow(
+                'Calculated Reward',
+                CurrencyService.formatAmount(calcReward, bookingCurrency,
+                    showDecimals: true),
                 valueColor: Colors.green),
           _DataRow('Rewarded At', fmt(r['rewardedAt'])),
           _DataRow('Booking ID',

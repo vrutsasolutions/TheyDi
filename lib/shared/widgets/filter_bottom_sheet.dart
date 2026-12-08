@@ -412,7 +412,7 @@ class _FilterBottomSheetState extends State<FilterBottomSheet> {
                       style: const TextStyle(
                           color: Color(0xFF111827), fontSize: 14),
                       decoration: InputDecoration(
-                        hintText: 'Max price (₹)',
+                        hintText: 'Max price',
                         hintStyle: const TextStyle(
                             color: Color(0xFF9CA3AF), fontSize: 14),
                         prefixIcon: const Icon(Icons.currency_rupee,

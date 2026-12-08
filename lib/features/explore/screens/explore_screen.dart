@@ -8,6 +8,8 @@ import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 
 import '../../../core/constants/country_constants.dart';
+import '../../../core/services/market_service.dart';
+import '../../../core/services/region_service.dart';
 import '../../../core/constants/event_constants.dart';
 import '../../../core/router/app_routes.dart';
 import '../../../core/services/guest_mode_provider.dart';
@@ -111,6 +113,11 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
   // signed-in user's own city (UAE city -> UAE, otherwise India).
   CountryConfig? _countryOverride;
 
+  /// The account's market, loaded once. Used as the discovery default so a
+  /// UAE account lands on UAE events even when its city is blank or is not
+  /// in the curated UAE city list.
+  CountryConfig? _marketCountry;
+
   CountryConfig _effectiveCountry(String userCity) {
     if (_countryOverride != null) return _countryOverride!;
     if (userCity.isNotEmpty &&
@@ -118,6 +125,10 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
             .any((c) => c.toLowerCase() == userCity.toLowerCase())) {
       return CountryConstants.uae;
     }
+    // The account's own market, before falling back to India. Without this a
+    // UAE account whose city is empty — or is a UAE city not in the curated
+    // list — would open Explore on Indian events.
+    if (_marketCountry != null) return _marketCountry!;
     return CountryConstants.india;
   }
 
@@ -128,10 +139,18 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
   bool _cityInUae(String city) => CountryConstants.uae.allCities
       .any((c) => c.toLowerCase() == city.toLowerCase());
 
-  // Events carry no country field, so a city list decides: UAE events are
-  // those in a UAE city; everything else (all existing events) is India.
-  bool _inCountry(EventModel e, CountryConfig c) =>
-      _isUae(c) ? _cityInUae(e.city) : !_cityInUae(e.city);
+  // Which country an event belongs to.
+  //
+  // Prefers the event's own `countryCode`, written by every Create Event
+  // since regional support landed. Events created before that field existed
+  // default to 'IN' in the model, so for those the curated city list is
+  // still the better signal — which is why a UAE city overrides a defaulted
+  // 'IN'. A document that explicitly says 'AE' is trusted outright.
+  bool _inCountry(EventModel e, CountryConfig c) {
+    final evCode = e.countryCode.trim().toUpperCase();
+    if (evCode == 'IN' && _cityInUae(e.city)) return _isUae(c);
+    return evCode == c.isoCode.toUpperCase();
+  }
 
   void _selectCountry(CountryConfig c) {
     setState(() {
@@ -368,6 +387,22 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
       final bDate = b.createdAt ?? DateTime(2000);
       return bDate.compareTo(aDate);
     });
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _loadMarketCountry();
+  }
+
+  /// Loads the account's market so discovery can default to it. Silent on
+  /// failure: `_effectiveCountry` then falls back to India exactly as before.
+  Future<void> _loadMarketCountry() async {
+    try {
+      final market = await MarketService.currentMarket();
+      if (!mounted) return;
+      setState(() => _marketCountry = RegionService.geographyFor(market));
+    } catch (_) {}
   }
 
   @override
@@ -1461,7 +1496,7 @@ class _HorizontalEventCardState extends State<_HorizontalEventCard> {
                       borderRadius: BorderRadius.circular(10),
                     ),
                     child: Text(
-                      event.isFree ? 'FREE' : '₹${event.price.toInt()}',
+                      event.priceLabel,
                       style: TheyDiTextStyles.caption.copyWith(
                         color: Colors.white,
                         fontSize: 10,
@@ -1845,7 +1880,7 @@ class _ExploreEventCardState extends State<_ExploreEventCard> {
                     borderRadius: BorderRadius.circular(8),
                   ),
                   child: Text(
-                    event.isFree ? 'FREE' : '₹${event.price.toInt()}',
+                    event.priceLabel,
                     style: TheyDiTextStyles.caption.copyWith(
                       color: event.isFree ? Colors.green : TheyDiColors.primary,
                       fontWeight: FontWeight.w600,

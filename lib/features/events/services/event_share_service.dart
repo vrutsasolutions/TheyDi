@@ -1,8 +1,8 @@
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../../core/services/currency_service.dart';
 import '../../events/models/event_model.dart';
 
 /// Generates shareable deep-link for an event.
@@ -16,7 +16,7 @@ class EventShareService {
 
   /// Builds a rich share text for an event invite.
   static String buildShareText(EventModel event) {
-    final price = event.isFree ? 'Free' : '₹${event.price.toInt()}';
+    final price = event.isFree ? 'Free' : CurrencyService.format(event.priceMoney);
     return '🎉 ${event.title}\n'
         '📅 ${formatShareDate(event.dateTime)}\n'
         '📍 ${event.venue}, ${event.city}\n'

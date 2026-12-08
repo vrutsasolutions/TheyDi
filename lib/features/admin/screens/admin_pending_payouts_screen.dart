@@ -1,6 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 
+import '../../../core/services/currency_service.dart';
 import '../../../core/theme/app_theme.dart';
 import 'admin_payout_details_screen.dart';
 
@@ -246,6 +247,13 @@ class _AdminPendingPayoutsScreenState
                             data['eventTitle'] as String? ?? 'Unknown Event';
                         final totalAmount =
                             (data['totalAmount'] as num?)?.toDouble() ?? 0;
+                        // Each payout record stores the currency it is to
+                        // be settled in. Payouts written before this field
+                        // existed are INR, which is correct.
+                        final payoutCurrency =
+                            (data['currencyCode'] as String?) ??
+                                (data['payoutCurrency'] as String?) ??
+                                'INR';
                         final bookingCount =
                             (data['bookingIds'] as List?)?.length ?? 0;
                         final isBlocked =
@@ -277,7 +285,8 @@ class _AdminPendingPayoutsScreenState
                                     ),
                                     const SizedBox(height: 4),
                                     Text(
-                                      '$bookingCount booking(s) · ₹${totalAmount.toStringAsFixed(0)} pending',
+                                      '$bookingCount booking(s) · '
+                                      '${CurrencyService.formatAmount(totalAmount, payoutCurrency)} pending',
                                       style: TheyDiTextStyles.bodySmall
                                           .copyWith(
                                               color: TheyDiColors
@@ -327,6 +336,7 @@ class _AdminPendingPayoutsScreenState
                                         payoutId: doc.id,
                                         eventTitle: eventTitle,
                                         totalAmount: totalAmount,
+                                        currencyCode: payoutCurrency,
                                       ),
                                     ),
                                   );

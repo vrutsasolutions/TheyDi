@@ -7,6 +7,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 
+import '../../../../core/services/currency_service.dart';
 import '../../../../core/theme/app_theme.dart';
 import 'package:theydi/features/events/models/event_model.dart';
 
@@ -22,7 +23,7 @@ const _eventShareBaseUrl = 'https://theydi-cefdf.web.app/event';
 String _eventLink(String eventId) => '$_eventShareBaseUrl/$eventId';
 
 String _buildShareText(EventModel event) {
-  final price = event.isFree ? 'Free' : '₹${event.price.toInt()}';
+  final price = event.isFree ? 'Free' : CurrencyService.format(event.priceMoney);
   return '🎉 ${event.title}\n'
       '📅 ${_formatShareDate(event.dateTime)}\n'
       '📍 ${event.venue}, ${event.city}\n'
@@ -425,7 +426,7 @@ class _EventPreviewCard extends StatelessWidget {
             borderRadius: BorderRadius.circular(8),
           ),
           child: Text(
-            event.isFree ? 'FREE' : '₹${event.price.toInt()}',
+            event.priceLabel,
             style: TheyDiTextStyles.caption.copyWith(
               color: event.isFree ? Colors.green : TheyDiColors.primary,
               fontWeight: FontWeight.w700,

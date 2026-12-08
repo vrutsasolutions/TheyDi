@@ -123,7 +123,7 @@ class EventCardCompact extends StatelessWidget {
                         borderRadius: BorderRadius.circular(8),
                       ),
                       child: Text(
-                        event.isFree ? 'FREE' : '₹${event.price.toInt()}',
+                        event.priceLabel,
                         style: TheyDiTextStyles.caption.copyWith(
                           color: event.isFree
                               ? Colors.green
@@ -294,7 +294,7 @@ class _EventCardLargeState extends State<EventCardLarge> {
                       borderRadius: BorderRadius.circular(20),
                     ),
                     child: Text(
-                      event.isFree ? 'FREE' : '₹${event.price.toInt()}',
+                      event.priceLabel,
                       style: TheyDiTextStyles.labelMedium
                           .copyWith(color: Colors.white),
                     ),

@@ -6,11 +6,26 @@ import 'package:cloud_functions/cloud_functions.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../../core/constants/bank_constants.dart';
+import '../../../core/constants/region_constants.dart';
 import '../../../core/router/app_routes.dart';
+import '../../../core/services/market_service.dart';
+import '../../../core/services/region_service.dart';
+import '../../../core/services/regional_validation_service.dart';
 import '../../../core/theme/app_theme.dart';
 
 import '../../../core/utils/app_error_utils.dart';
 
+/// Payout setup, country-aware.
+///
+/// India hosts see: Account Number, Confirm, IFSC, Bank Name.
+/// UAE hosts see:   IBAN, SWIFT/BIC (optional), Bank Name, TRN (optional).
+///
+/// An Indian IFSC field is never shown to a UAE host, and UPI is never
+/// offered to one, because neither exists on UAE rails.
+///
+/// No theme, colour, spacing, radius, font or component style changes here
+/// — the fields are built with the same `_buildField` helper as before, so
+/// the screen looks identical. Only *which* fields appear changes.
 class PersonalDetailsScreen extends StatefulWidget {
   /// When [returnOnSave] is true the screen pops with `true` instead of
   /// navigating to the profile page.  The create-event flow passes true so
@@ -34,15 +49,44 @@ class _PersonalDetailsScreenState extends State<PersonalDetailsScreen> {
   final _emailController = TextEditingController();
   final _mobileController = TextEditingController();
   final _accountHolderController = TextEditingController();
+
+  // India
   final _accountNumberController = TextEditingController();
   final _confirmAccountNumberController = TextEditingController();
   final _ifscController = TextEditingController();
+
+  // UAE
+  final _ibanController = TextEditingController();
+  final _swiftController = TextEditingController();
+
+  // Shared
   final _bankNameController = TextEditingController();
+  final _taxIdController = TextEditingController();
 
   bool _isLoading = true;
   bool _isSaving = false;
   bool _isExistingSetup = false;
   String? _autoFilledBankName;
+
+  /// The host's PAYOUT country. Deliberately a separate field from the
+  /// account country: a host can move, and historical payouts must keep
+  /// settling where they were earned.
+  RegionConfig _payoutRegion = RegionConstants.fallback;
+
+  bool get _isIndia => _payoutRegion.isIndia;
+
+  /// The account's MARKET — the commercial configuration it runs under.
+  /// Separate from [_payoutRegion]: an India-market host may nominate a UAE
+  /// bank account, and that path is unchanged.
+  RegionConfig _market = RegionConstants.fallback;
+
+  /// Whether this account needs bank/payout details at all.
+  ///
+  /// A free-only market never moves money, so there is nothing to pay out
+  /// and no reason to hold a host's account identifiers. The contact fields
+  /// (name, email, verified mobile) stay — phone verification is still
+  /// required before hosting.
+  bool get _needsPayout => MarketService.needsPayoutDetails(_market);
 
   @override
   void initState() {
@@ -62,6 +106,14 @@ class _PersonalDetailsScreenState extends State<PersonalDetailsScreen> {
       final doc =
           await FirebaseFirestore.instance.collection('users').doc(uid).get();
       final data = doc.data() ?? {};
+
+      // Default the payout country to the account country, but let the host
+      // change it below — the two are not the same thing.
+      _payoutRegion = RegionService.hostPayoutRegionFromUserData(data);
+
+      // The market decides whether the bank section is shown at all.
+      _market = MarketService.marketFromUserData(data);
+
       _isExistingSetup = (data['payoutSetupCompleted'] as bool?) ?? false;
       _legalNameController.text =
           (data['name'] as String?)?.trim().isNotEmpty == true
@@ -74,8 +126,13 @@ class _PersonalDetailsScreenState extends State<PersonalDetailsScreen> {
                 .httpsCallable('getMyContactDetails');
         final contactResult = await contactCallable.call();
         final contactData = contactResult.data as Map<dynamic, dynamic>;
-        _mobileController.text =
+        final stored =
             (contactData['mobile'] as String?) ?? user?.phoneNumber ?? '';
+        // Stored numbers are E.164. Show the national part in the field and
+        // the calling code as a prefix, so a UAE host is not asked to
+        // retype +971 every time.
+        final parsed = RegionalValidationService.parseE164(stored);
+        _mobileController.text = parsed?.national ?? stored;
       } catch (e) {
         debugPrint('Error fetching contact details: $e');
         _mobileController.text = user?.phoneNumber ?? '';
@@ -102,8 +159,31 @@ class _PersonalDetailsScreenState extends State<PersonalDetailsScreen> {
     _accountNumberController.dispose();
     _confirmAccountNumberController.dispose();
     _ifscController.dispose();
+    _ibanController.dispose();
+    _swiftController.dispose();
     _bankNameController.dispose();
+    _taxIdController.dispose();
     super.dispose();
+  }
+
+  void _onPayoutCountryChanged(RegionConfig? region) {
+    if (region == null || region.countryCode == _payoutRegion.countryCode) {
+      return;
+    }
+    setState(() {
+      _payoutRegion = region;
+      // Bank identifiers are not portable between rails — an IFSC means
+      // nothing in the UAE. Clear them rather than carry a stale value
+      // into a different country's validator.
+      _accountNumberController.clear();
+      _confirmAccountNumberController.clear();
+      _ifscController.clear();
+      _ibanController.clear();
+      _swiftController.clear();
+      _bankNameController.clear();
+      _taxIdController.clear();
+      _autoFilledBankName = null;
+    });
   }
 
   void _onIfscChanged(String value) {
@@ -126,6 +206,30 @@ class _PersonalDetailsScreenState extends State<PersonalDetailsScreen> {
     }
   }
 
+  /// A UAE IBAN embeds a 3-digit bank code at positions 4–6
+  /// (AE | 2 check digits | 3-digit bank code | 16-digit account), so the
+  /// bank name can be auto-filled the same way IFSC does in India.
+  void _onIbanChanged(String value) {
+    final normalized = value.replaceAll(RegExp(r'\s'), '').toUpperCase();
+    if (_ibanController.text != normalized) {
+      _ibanController.value = _ibanController.value.copyWith(
+        text: normalized,
+        selection: TextSelection.collapsed(offset: normalized.length),
+      );
+    }
+
+    if (normalized.length < 7) return;
+    final bankCode = normalized.substring(4, 7);
+    final bankName = BankConstants.uaeBankNamesByIbanCode[bankCode];
+    if (bankName == null) return;
+
+    final currentBankName = _bankNameController.text.trim();
+    if (currentBankName.isEmpty || currentBankName == _autoFilledBankName) {
+      _bankNameController.text = bankName;
+      _autoFilledBankName = bankName;
+    }
+  }
+
   Future<void> _save() async {
     if (!_formKey.currentState!.validate()) return;
 
@@ -137,28 +241,65 @@ class _PersonalDetailsScreenState extends State<PersonalDetailsScreen> {
       await FirebaseFirestore.instance.collection('users').doc(uid).set({
         'name': _legalNameController.text.trim(),
         'email': _emailController.text.trim(),
+        // Record the payout country on the profile so the backend can
+        // route payouts without re-deriving it from a display name.
+        // Omitted in a free-only market: there are no payouts, so writing a
+        // payout country would record a routing decision that means nothing.
+        if (_needsPayout) 'payoutCountryCode': _payoutRegion.countryCode,
       }, SetOptions(merge: true));
 
       final contactCallable =
           FirebaseFunctions.instanceFor(region: 'asia-south1')
               .httpsCallable('saveContactDetails');
-      await contactCallable.call({'mobile': _mobileController.text.trim()});
+      await contactCallable.call({
+        // Always send strict E.164 — one stored format, whatever was typed.
+        'mobile': RegionalValidationService.toE164(
+          _mobileController.text.trim(),
+          _payoutRegion,
+        ),
+        'countryCode': _payoutRegion.countryCode,
+      });
 
       // Trigger Cloud Function to save payout details (bank).
       // This is the ONLY write path to users/{uid}/private/payoutDetails —
       // Firestore rules block direct client writes to that document, since
-      // the sensitive fields must be encrypted server-side. bankName is
-      // passed along here too (it's not sensitive, but the Cloud Function
-      // now stores it as part of the same write for simplicity).
-      final callable = FirebaseFunctions.instanceFor(region: 'asia-south1')
-          .httpsCallable('savePayoutDetails');
-      await callable.call({
-        'payoutMethod': 'bank',
-        'name': _accountHolderController.text.trim(),
-        'ifsc': _ifscController.text.trim().toUpperCase(),
-        'accountNumber': _accountNumberController.text.trim(),
-        'bankName': _bankNameController.text.trim(),
-      });
+      // the sensitive fields must be encrypted server-side. The function
+      // re-validates everything below against the same country rules.
+      //
+      // Skipped entirely in a free-only market. The function refuses such
+      // calls anyway, so sending one would only produce an error the host
+      // cannot act on — and it would transmit bank fields that are empty
+      // because the form never showed them.
+      if (_needsPayout) {
+        final callable = FirebaseFunctions.instanceFor(region: 'asia-south1')
+            .httpsCallable('savePayoutDetails');
+
+        final payload = <String, dynamic>{
+          'payoutMethod': 'bank',
+          'countryCode': _payoutRegion.countryCode,
+          'name': _accountHolderController.text.trim(),
+          'bankName': _bankNameController.text.trim(),
+        };
+
+        if (_isIndia) {
+          payload.addAll({
+            'ifsc': _ifscController.text.trim().toUpperCase(),
+            'accountNumber': _accountNumberController.text.trim(),
+            'gstin': _taxIdController.text.trim().toUpperCase(),
+          });
+        } else {
+          payload.addAll({
+            'iban':
+                _ibanController.text.replaceAll(RegExp(r'\s'), '').toUpperCase(),
+            'swiftBic': _swiftController.text
+                .replaceAll(RegExp(r'\s'), '')
+                .toUpperCase(),
+            'trn': _taxIdController.text.replaceAll(RegExp(r'\s'), ''),
+          });
+        }
+
+        await callable.call(payload);
+      }
 
       if (!mounted) return;
 
@@ -178,8 +319,16 @@ class _PersonalDetailsScreenState extends State<PersonalDetailsScreen> {
       }
 
       messenger.showSnackBar(
-        const SnackBar(
-          content: Text('Bank details updated successfully!'),
+        SnackBar(
+          // Saving bank details is NOT the same as being payout-ready. The
+          // provider still has to verify the beneficiary before any money
+          // can move, so the wording stops short of promising that.
+          //
+          // In a free-only market no bank details were sent at all, so
+          // claiming they were saved would simply be untrue.
+          content: Text(_needsPayout
+              ? 'Bank details saved. Verification is pending.'
+              : 'Contact details saved.'),
           backgroundColor: Colors.green,
         ),
       );
@@ -203,22 +352,8 @@ class _PersonalDetailsScreenState extends State<PersonalDetailsScreen> {
     return valid ? null : 'Enter a valid email';
   }
 
-  String? _validateMobile(String? value) {
-    final required = _required(value);
-    if (required != null) return required;
-    final digits = value!.replaceAll(RegExp(r'\D'), '');
-    return digits.length >= 10 && digits.length <= 15
-        ? null
-        : 'Enter a valid mobile number';
-  }
-
-  String? _validateIfsc(String? value) {
-    final required = _required(value);
-    if (required != null) return required;
-    final valid =
-        RegExp(r'^[A-Z]{4}0[A-Z0-9]{6}$').hasMatch(value!.trim().toUpperCase());
-    return valid ? null : 'Enter a valid IFSC code';
-  }
+  String? _validateMobile(String? value) =>
+      RegionalValidationService.validateMobile(value, _payoutRegion);
 
   String? _validateConfirmAccountNumber(String? value) {
     final required = _required(value);
@@ -252,11 +387,26 @@ class _PersonalDetailsScreenState extends State<PersonalDetailsScreen> {
                     const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
                 children: [
                   Text(
-                    _isExistingSetup
-                        ? 'Update Your Bank Details'
-                        : 'Complete Payout Setup',
+                    _needsPayout
+                        ? (_isExistingSetup
+                            ? 'Update Your Bank Details'
+                            : 'Complete Payout Setup')
+                        : 'Your Contact Details',
                     style: TheyDiTextStyles.displaySmall,
                   ),
+                  // In a free-only market, say why there is no bank section
+                  // rather than leaving the screen looking half-built.
+                  if (!_needsPayout) ...[
+                    const SizedBox(height: 12),
+                    Text(
+                      'TheyDi is free in ${_market.countryName} — all '
+                      'gatherings are free to host and to join, so there are '
+                      'no payouts and no bank details to add. Your verified '
+                      'mobile number is still needed before you can host.',
+                      style: TheyDiTextStyles.bodySmall
+                          .copyWith(color: TheyDiColors.textSecondary),
+                    ),
+                  ],
                   const SizedBox(height: 28),
                   _buildSectionTitle('Personal Details'),
                   const SizedBox(height: 16),
@@ -273,52 +423,35 @@ class _PersonalDetailsScreenState extends State<PersonalDetailsScreen> {
                     textInputAction: TextInputAction.next,
                     validator: _validateEmail,
                   ),
+                  // The payout country picker only matters when there are
+                  // payouts. Hidden in a free-only market so the host is not
+                  // asked to choose a banking rail that will never be used.
+                  if (_needsPayout) _buildPayoutCountryField(),
                   _buildField(
                     label: 'Mobile Number *',
                     controller: _mobileController,
                     keyboardType: TextInputType.phone,
                     textInputAction: TextInputAction.next,
+                    prefixText: '${_payoutRegion.callingCode} ',
+                    inputFormatters: [FilteringTextInputFormatter.digitsOnly],
                     validator: _validateMobile,
                   ),
-                  const SizedBox(height: 12),
-                  _buildSectionTitle('Bank Details'),
-                  const SizedBox(height: 16),
-                  _buildField(
-                    label: 'Account Holder Name *',
-                    controller: _accountHolderController,
-                    textInputAction: TextInputAction.next,
-                    validator: _required,
-                  ),
-                  _buildField(
-                    label: 'Bank Account Number *',
-                    controller: _accountNumberController,
-                    keyboardType: TextInputType.number,
-                    textInputAction: TextInputAction.next,
-                    inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                    validator: _required,
-                  ),
-                  _buildField(
-                    label: 'Confirm Account Number *',
-                    controller: _confirmAccountNumberController,
-                    keyboardType: TextInputType.number,
-                    textInputAction: TextInputAction.next,
-                    inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                    validator: _validateConfirmAccountNumber,
-                  ),
-                  _buildField(
-                    label: 'IFSC Code *',
-                    controller: _ifscController,
-                    textCapitalization: TextCapitalization.characters,
-                    textInputAction: TextInputAction.next,
-                    onChanged: _onIfscChanged,
-                    validator: _validateIfsc,
-                  ),
-                  _buildField(
-                    label:
-                        'Bank Name (auto-filled if possible, otherwise editable)',
-                    controller: _bankNameController,
-                    textInputAction: TextInputAction.done,
-                  ),
+                  // ── Bank details: only where money moves ──────────────
+                  if (_needsPayout) ...[
+                    const SizedBox(height: 12),
+                    _buildSectionTitle('Bank Details'),
+                    const SizedBox(height: 16),
+                    _buildField(
+                      label: 'Account Holder Name *',
+                      controller: _accountHolderController,
+                      textInputAction: TextInputAction.next,
+                      validator: _required,
+                    ),
+                    // The two rails diverge from here.
+                    ...(_isIndia
+                        ? _buildIndiaBankFields()
+                        : _buildUaeBankFields()),
+                  ],
                   const SizedBox(height: 8),
                   const SizedBox(height: 20),
                   SizedBox(
@@ -368,6 +501,136 @@ class _PersonalDetailsScreenState extends State<PersonalDetailsScreen> {
     );
   }
 
+  // ── Country-specific field groups ────────────────────────────────────────
+
+  List<Widget> _buildIndiaBankFields() => [
+        _buildField(
+          label: 'Bank Account Number *',
+          controller: _accountNumberController,
+          keyboardType: TextInputType.number,
+          textInputAction: TextInputAction.next,
+          inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+          validator: RegionalValidationService.validateIndianAccountNumber,
+        ),
+        _buildField(
+          label: 'Confirm Account Number *',
+          controller: _confirmAccountNumberController,
+          keyboardType: TextInputType.number,
+          textInputAction: TextInputAction.next,
+          inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+          validator: _validateConfirmAccountNumber,
+        ),
+        _buildField(
+          label: 'IFSC Code *',
+          controller: _ifscController,
+          textCapitalization: TextCapitalization.characters,
+          textInputAction: TextInputAction.next,
+          onChanged: _onIfscChanged,
+          validator: RegionalValidationService.validateIfsc,
+        ),
+        _buildField(
+          label: 'Bank Name (auto-filled if possible, otherwise editable)',
+          controller: _bankNameController,
+          textInputAction: TextInputAction.next,
+        ),
+        _buildField(
+          // Optional on purpose — not every Indian host is GST registered,
+          // and the platform must not assume they are.
+          label: 'GSTIN (optional — only if you are GST registered)',
+          controller: _taxIdController,
+          textCapitalization: TextCapitalization.characters,
+          textInputAction: TextInputAction.done,
+          validator: (v) => RegionalValidationService.validateGstin(v),
+        ),
+      ];
+
+  List<Widget> _buildUaeBankFields() => [
+        _buildField(
+          label: 'IBAN *',
+          controller: _ibanController,
+          textCapitalization: TextCapitalization.characters,
+          textInputAction: TextInputAction.next,
+          onChanged: _onIbanChanged,
+          validator: RegionalValidationService.validateUaeIban,
+          helperText: 'Starts with AE, 23 characters',
+        ),
+        _buildField(
+          label: 'SWIFT / BIC (optional)',
+          controller: _swiftController,
+          textCapitalization: TextCapitalization.characters,
+          textInputAction: TextInputAction.next,
+          validator: (v) => RegionalValidationService.validateSwiftBic(v),
+        ),
+        _buildField(
+          label: 'Bank Name (auto-filled if possible, otherwise editable)',
+          controller: _bankNameController,
+          textInputAction: TextInputAction.next,
+        ),
+        _buildField(
+          // Optional — not every UAE host crosses the VAT registration
+          // threshold, so a TRN cannot be mandatory.
+          label: 'TRN (optional — only if you are VAT registered)',
+          controller: _taxIdController,
+          keyboardType: TextInputType.number,
+          textInputAction: TextInputAction.done,
+          inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+          validator: (v) => RegionalValidationService.validateUaeTrn(v),
+        ),
+      ];
+
+  /// Payout-country selector, built from the same `_buildField` padding and
+  /// label style as every other field so it sits flush with them.
+  Widget _buildPayoutCountryField() {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 18),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Payout Country *',
+            style: TheyDiTextStyles.labelLarge.copyWith(
+              color: TheyDiColors.textSecondary,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(height: 6),
+          // Same DropdownButtonHideUnderline + DropdownButton pattern the
+          // signup and Create Event screens already use, so it matches the
+          // surrounding fields without introducing a new component style.
+          Container(
+            height: 56,
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            decoration: BoxDecoration(
+              color: TheyDiColors.cardLight,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: TheyDiColors.divider),
+            ),
+            child: DropdownButtonHideUnderline(
+              child: DropdownButton<String>(
+                isExpanded: true,
+                isDense: true,
+                value: _payoutRegion.countryCode,
+                icon: const Icon(Icons.keyboard_arrow_down, size: 20),
+                style: TheyDiTextStyles.bodyMedium,
+                items: RegionConstants.all
+                    .map((r) => DropdownMenuItem(
+                          value: r.countryCode,
+                          child: Text(
+                            '${r.countryName} (${r.currencyCode})',
+                            style: TheyDiTextStyles.bodyMedium,
+                          ),
+                        ))
+                    .toList(),
+                onChanged: (code) =>
+                    _onPayoutCountryChanged(RegionConstants.byCode(code)),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildSectionTitle(String text) {
     return Text(text, style: TheyDiTextStyles.headlineSmall);
   }
@@ -381,6 +644,8 @@ class _PersonalDetailsScreenState extends State<PersonalDetailsScreen> {
     List<TextInputFormatter>? inputFormatters,
     String? Function(String?)? validator,
     ValueChanged<String>? onChanged,
+    String? prefixText,
+    String? helperText,
   }) {
     return Padding(
       padding: const EdgeInsets.only(bottom: 18),
@@ -404,7 +669,10 @@ class _PersonalDetailsScreenState extends State<PersonalDetailsScreen> {
             validator: validator,
             onChanged: onChanged,
             style: TheyDiTextStyles.bodyMedium,
-            decoration: const InputDecoration(),
+            decoration: InputDecoration(
+              prefixText: prefixText,
+              helperText: helperText,
+            ),
           ),
         ],
       ),

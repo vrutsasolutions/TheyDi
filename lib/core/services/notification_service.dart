@@ -1,5 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+
+import 'currency_service.dart';
 import 'emailjs_service.dart';
 
 class NotificationService {
@@ -145,12 +147,14 @@ class NotificationService {
     required String userUid,
     required String eventTitle,
     required String amount,
+    String currencyCode = 'INR',
     required String eventId,
   }) async {
     await send(
       toUid: userUid,
       title: 'Payment confirmed',
-      body: '₹$amount paid for "$eventTitle". You\'re all set!',
+      body: '${CurrencyService.formatAmount(double.tryParse(amount) ?? 0, currencyCode)}'
+          ' paid for "$eventTitle". You\'re all set!',
       type: 'payment',
       eventId: eventId,
     );
@@ -161,6 +165,7 @@ class NotificationService {
     required String attendeeName,
     required String eventTitle,
     required String amount,
+    String currencyCode = 'INR',
     required String eventId,
     String? hostEmail,
     String? hostName,
@@ -173,7 +178,8 @@ class NotificationService {
       title: isFree ? 'New attendee! 🎉' : 'New booking! 💰',
       body: isFree
           ? '$attendeeName joined "$eventTitle"'
-          : '$attendeeName booked "$eventTitle" for ₹$amount',
+          : '$attendeeName booked "$eventTitle" for '
+              '${CurrencyService.formatAmount(double.tryParse(amount) ?? 0, currencyCode)}',
       type: 'payment',
       eventId: eventId,
     );
@@ -193,7 +199,7 @@ class NotificationService {
           ? '🎉 New attendee joined — $eventTitle'
           : '💰 New booking received — $eventTitle',
       message: ''
-          'Great news! $attendeeName has just ${isFree ? 'joined' : 'booked a spot for'} your event "$eventTitle"${isFree ? '.' : ' for ₹$amount.'}\n\n'
+          'Great news! $attendeeName has just ${isFree ? 'joined' : 'booked a spot for'} your event "$eventTitle"${isFree ? '.' : ' for ${CurrencyService.formatAmount(double.tryParse(amount) ?? 0, currencyCode)}.'}\n\n'
           'You can view their details in your Host Dashboard.',
     );
   }
@@ -636,6 +642,7 @@ class NotificationService {
     required String eventDate,
     required String eventVenue,
     required String amount,
+    String currencyCode = 'INR',
     required String transactionId,
     required String eventId,
     String? userEmail,
@@ -645,7 +652,8 @@ class NotificationService {
     await send(
       toUid: userUid,
       title: '✅ Payment confirmed',
-      body: '₹$amount paid for "$eventTitle". You\'re all set!',
+      body: '${CurrencyService.formatAmount(double.tryParse(amount) ?? 0, currencyCode)}'
+          ' paid for "$eventTitle". You\'re all set!',
       type: 'payment',
       eventId: eventId,
     );
@@ -661,7 +669,9 @@ class NotificationService {
       toName: resolved.name,
       title: '✅ Payment Confirmed — $eventTitle',
       message:
-          'Hi ${resolved.name}, your payment of ₹$amount has been received!\n\n'
+          'Hi ${resolved.name}, your payment of '
+          '${CurrencyService.formatAmount(double.tryParse(amount) ?? 0, currencyCode)}'
+          ' has been received!\n\n'
           '🎟️ Event: $eventTitle\n'
           '📅 Date: $eventDate\n'
           '📍 Venue: $eventVenue\n'
@@ -680,6 +690,7 @@ class NotificationService {
     required String eventTitle,
     required int bookingsProcessed,
     required String totalAmount,
+    String currencyCode = 'INR',
     String? hostEmail,
     String? hostName,
   }) async {
@@ -705,7 +716,8 @@ class NotificationService {
       message:
           'Hi ${resolved.name}, your payout for "$eventTitle" has been processed!\n\n'
           '📦 Bookings processed: $bookingsProcessed\n'
-          '💵 Total transferred: ₹$totalAmount\n\n'
+          '💵 Total transferred: '
+          '${CurrencyService.formatAmount(double.tryParse(totalAmount) ?? 0, currencyCode)}\n\n'
           'Funds will reflect in your bank account within 2–3 business days.',
     );
   }

@@ -14,6 +14,15 @@ const db = admin.firestore();
 
 // ── QR Check-in functions (split into separate file for clarity) ──────────────
 const qrCheckin = require("./qr_checkin");
+// ── Regional / financial modules ─────────────────────────────────────────
+// region_config.js is the AUTHORITATIVE copy of the currency, phone,
+// payout and gateway rules. The Flutter copy exists only so the UI can
+// render the right label; nothing it sends is trusted here.
+const regionConfig = require("./region_config");
+const { Money, totalsByCurrency } = require("./money");
+const taxEngine = require("./tax_engine");
+const gatewayRouter = require("./gateway_router");
+
 exports.generateCheckInToken   = qrCheckin.generateCheckInToken;
 exports.generateFreeEventToken = qrCheckin.generateFreeEventToken;
 exports.validateCheckIn        = qrCheckin.validateCheckIn;
@@ -416,11 +425,46 @@ async function quoteAttendeeFee(uid, eventId, reserve) {
   const eventSnap = await db.collection("events").doc(eventId).get();
   if (!eventSnap.exists) throw new HttpsError("not-found", "Event not found.");
   const ev = eventSnap.data();
-  const eventPrice = Number(ev.price || 0);
-  if (!(eventPrice > 0)) {
+
+  // The EVENT decides the currency. Not the caller, not the device, not
+  // the user's account country. An Indian user booking a Dubai event is
+  // quoted — and charged — in AED.
+  const region = regionConfig.regionForEvent(ev);
+
+  // ── Free-only market gate ───────────────────────────────────────────────
+  //
+  // Events in a free-only market carry no price, no fee and no checkout.
+  // This refuses BEFORE any amount is computed, so a tampered event
+  // document that somehow carries priceMinor > 0 in such a market is never
+  // quoted and never charged. Firestore rules should have stopped that
+  // document being written at all; this is the second lock on the same
+  // door, and the one that holds if the rules are ever relaxed by mistake.
+  if (regionConfig.isFreeOnlyMarket(region)) {
+    logger.warn("[Market] Quote refused for free-only market event", {
+      eventId, countryCode: region.countryCode, priceMinor: ev.priceMinor,
+    });
+    throw new HttpsError(
+      "failed-precondition",
+      `Events in ${region.countryName} are free on TheyDi, so there is ` +
+        "nothing to pay. No charge was made.",
+    );
+  }
+
+  // Prefer the integer minor-unit field; fall back to the legacy double
+  // for events created before priceMinor existed, all of which are INR.
+  const ticketPrice = Number.isInteger(ev.priceMinor) && ev.priceMinor > 0
+    ? Money.fromMinor(ev.priceMinor, region.currencyCode)
+    : Money.fromMajor(Number(ev.price || 0), region.currencyCode);
+
+  if (ticketPrice.minor <= 0) {
     throw new HttpsError("failed-precondition", "This event has no ticket price.");
   }
-  const listedFee = listedPlatformFee(eventPrice);
+
+  // Integer percentage maths — no float goes anywhere near a settlement
+  // figure. listedPlatformFee() is left in place for any other caller.
+  const listedFeeMoney = ticketPrice.percentage(PLATFORM_FEE.ratePercent);
+  const listedFee = listedFeeMoney.major; // legacy readers
+  const eventPrice = ticketPrice.major;   // legacy readers
   const benefitRef = db.collection("feeBenefits").doc(uid);
 
   const waived = await db.runTransaction(async (tx) => {
@@ -443,14 +487,47 @@ async function quoteAttendeeFee(uid, eventId, reserve) {
     return ok;
   });
 
-  const platformFee = waived ? 0 : listedFee;
+  const platformFeeMoney = waived
+    ? Money.zero(region.currencyCode)
+    : listedFeeMoney;
+
+  // Tax comes from configurable rules in config/tax/countries/{code}. If
+  // no rule is configured the engine returns zero and flags the record
+  // for review rather than inventing a rate.
+  const hostSnap = await db.collection("users").doc(ev.creatorUid || "_").get();
+  const hostData = hostSnap.exists ? hostSnap.data() : {};
+  const priced = await taxEngine.priceBooking({
+    ticketPrice,
+    platformFee: platformFeeMoney,
+    countryCode: region.countryCode,
+    hostRegistered: Boolean(hostData.taxRegistered),
+    hostTaxId: hostData.taxId || null,
+    placeOfSupply: ev.state || ev.stateOrEmirate || null,
+  });
+
   return {
     eventTitle: ev.title || "",
     hostUid: ev.creatorUid || "",
+
+    // ── Currency-explicit fields — use these ──
+    region,
+    countryCode: region.countryCode,
+    currencyCode: region.currencyCode,
+    currencyExponent: region.currencyExponent,
+    ticketPriceMinor: ticketPrice.minor,
+    platformFeeMinor: platformFeeMoney.minor,
+    taxMinor: priced.platformFeeTaxMinor + priced.ticketTaxMinor,
+    totalMinor: priced.attendeeTotalMinor,
+    hostNetPayableMinor: priced.hostNetPayableMinor,
+    taxSnapshots: priced.taxSnapshots,
+    requiresTaxReview: priced.requiresTaxReview,
+
+    // ── Legacy major-unit fields, so nothing that reads them breaks ──
     eventPrice,
     listedFee,
-    platformFee,
-    total: eventPrice + platformFee,
+    platformFee: platformFeeMoney.major,
+    total: priced.attendeeTotal.major,
+
     waived,
     ratePercent: PLATFORM_FEE.ratePercent,
   };
@@ -488,6 +565,17 @@ exports.getPricingQuote = onCall({ region: REGION, cpu: 0.25 }, async (request) 
   }
   const q = await quoteAttendeeFee(request.auth.uid, eventId, false);
   return {
+    // Currency-explicit — the payment screen renders from these.
+    countryCode: q.countryCode,
+    currencyCode: q.currencyCode,
+    currencyExponent: q.currencyExponent,
+    ticketPriceMinor: q.ticketPriceMinor,
+    platformFeeMinor: q.platformFeeMinor,
+    taxMinor: q.taxMinor,
+    totalMinor: q.totalMinor,
+
+    // Legacy major-unit fields, so the current client build keeps working
+    // while the new one rolls out.
     eventPrice: q.eventPrice,
     listedFee: q.listedFee,
     platformFee: q.platformFee,
@@ -497,19 +585,22 @@ exports.getPricingQuote = onCall({ region: REGION, cpu: 0.25 }, async (request) 
   };
 });
 
-exports.createOrder = onCall({ region: REGION, cpu: 0.25, secrets: ["RAZORPAY_KEY_ID", "RAZORPAY_SECRET_KEY"] }, async (request) => {
+exports.createOrder = onCall({
+  region: REGION,
+  cpu: 0.25,
+  secrets: [
+    "RAZORPAY_KEY_ID", "RAZORPAY_SECRET_KEY",
+    "STRIPE_SECRET_KEY_AE", "STRIPE_PUBLISHABLE_KEY_AE",
+  ],
+}, async (request) => {
   if (!request.auth) {
     throw new HttpsError("unauthenticated", "User must be logged in to create an order.");
   }
 
-  const razorpay = getRazorpay();
-  if (!razorpay) {
-    throw new HttpsError("internal", "Razorpay is not configured on the server.");
-  }
-
-  // `amount` from the client is ignored on purpose: the charge is always
-  // recomputed here. eventId is also read from notes so builds already in
-  // users' hands keep working.
+  // `amount`, `currency` and any gateway hint sent by the client are all
+  // ignored on purpose: every one of them is recomputed here from the
+  // event document. A modified APK can change what it sends and change
+  // nothing about what it is charged.
   const { receipt, notes: clientNotes } = request.data || {};
   const eventId = request.data.eventId || (clientNotes && clientNotes.eventId);
   if (!eventId || typeof eventId !== "string") {
@@ -518,31 +609,85 @@ exports.createOrder = onCall({ region: REGION, cpu: 0.25, secrets: ["RAZORPAY_KE
 
   const uid = request.auth.uid;
   const quote = await quoteAttendeeFee(uid, eventId, true);
-  const amountPaise = Math.round(quote.total * 100);
-  if (amountPaise < 100) {
-    throw new HttpsError("invalid-argument", "Amount must be at least ₹1 (100 paise).");
+  const region = quote.region;
+
+  // Cross-border paid booking is not enabled. Charging an Indian card in
+  // AED needs a server-calculated conversion with the rate recorded,
+  // plus FX and merchant approval that is not in place. Refuse rather
+  // than quietly convert.
+  const payerSnap = await db.collection("users").doc(uid).get();
+  const payerData = payerSnap.exists ? payerSnap.data() : {};
+
+  // ── Market gate ─────────────────────────────────────────────────────────
+  //
+  // Refuses when the EVENT is in a free-only market, or when the PAYER's
+  // account runs under one. quoteAttendeeFee above already refuses the
+  // first case; this repeats the check because createOrder is the function
+  // that actually moves money, and it must not depend on a caller upstream
+  // having validated anything.
+  const moneyCheck = regionConfig.assertMoneyAllowed({
+    market: regionConfig.marketForUser(payerData),
+    eventRegion: region,
+  });
+  if (!moneyCheck.ok) {
+    logger.warn("[Market] Order refused", {
+      uid, eventId, eventCountry: region.countryCode, reason: moneyCheck.message,
+    });
+    throw new HttpsError(moneyCheck.code, moneyCheck.message);
   }
 
+  const payerRegion = regionConfig.regionForHostPayout(payerData);
+  if (payerRegion.countryCode !== region.countryCode) {
+    throw new HttpsError(
+      "failed-precondition",
+      `Paid bookings for events in ${region.countryName} are currently ` +
+        `available to ${region.countryName} accounts only.`
+    );
+  }
+
+  const total = Money.fromMinor(quote.totalMinor, region.currencyCode);
+
   try {
-    const options = {
-      amount: amountPaise,
-      currency: "INR",
+    const order = await gatewayRouter.createOrder({
+      amount: total,
+      region,
       receipt: receipt || `rcptid_${Date.now()}`,
       notes: {
         eventId,
         eventTitle: String(quote.eventTitle).slice(0, 200),
         userId: uid,
         hostUid: quote.hostUid,
-        eventPrice: String(quote.eventPrice),
-        platformFee: String(quote.platformFee),
-        totalAmount: String(quote.total),
+        // Everything below is written BY THE SERVER and read back at
+        // verification time, so the client never restates it.
+        countryCode: region.countryCode,
+        currencyCode: region.currencyCode,
+        ticketPriceMinor: String(quote.ticketPriceMinor),
+        platformFeeMinor: String(quote.platformFeeMinor),
+        taxMinor: String(quote.taxMinor),
+        totalMinor: String(quote.totalMinor),
         waiverApplied: String(quote.waived),
         fromApproval: String(!!clientNotes && clientNotes.fromApproval === "true"),
       },
+    });
+
+    logger.info("Order created successfully", {
+      orderId: order.orderId,
+      gateway: order.gateway,
+      currency: order.currencyCode,
+      waived: quote.waived,
+    });
+
+    return {
+      gateway: order.gateway,            // 'razorpay' | 'stripe'
+      orderId: order.orderId,
+      clientSecret: order.clientSecret,  // Stripe only; null for Razorpay
+      publishableKey: order.publishableKey,
+      amount: order.amountMinor,
+      amountMinor: order.amountMinor,
+      currency: order.currencyCode,
+      currencyCode: order.currencyCode,
+      countryCode: region.countryCode,
     };
-    const order = await razorpay.orders.create(options);
-    logger.info("Order created successfully", { orderId: order.id, waived: quote.waived });
-    return { orderId: order.id, amount: order.amount, currency: order.currency };
   } catch (error) {
     logger.error("Error creating Razorpay order", {
       message: error.message,
@@ -554,51 +699,62 @@ exports.createOrder = onCall({ region: REGION, cpu: 0.25, secrets: ["RAZORPAY_KE
   }
 });
 
-exports.verifyPayment = onCall({ region: REGION, cpu: 0.25, secrets: ["RAZORPAY_KEY_ID", "RAZORPAY_SECRET_KEY"] }, async (request) => {
+exports.verifyPayment = onCall({
+  region: REGION,
+  cpu: 0.25,
+  secrets: [
+    "RAZORPAY_KEY_ID", "RAZORPAY_SECRET_KEY",
+    "STRIPE_SECRET_KEY_AE", "STRIPE_PUBLISHABLE_KEY_AE",
+  ],
+}, async (request) => {
   if (!request.auth) {
     throw new HttpsError("unauthenticated", "User must be logged in to verify payment.");
   }
 
   const {
     razorpay_payment_id, razorpay_order_id, razorpay_signature,
+    paymentIntentId,
     paymentMethod, fromApproval,
   } = request.data;
 
-  if (!razorpay_payment_id || !razorpay_order_id || !razorpay_signature) {
+  // Either a full Razorpay triplet (India) or a Stripe payment intent
+  // (UAE). The router below validates whichever one arrived; a request
+  // carrying neither cannot be verified at all.
+  const hasRazorpayParams =
+    Boolean(razorpay_payment_id && razorpay_order_id && razorpay_signature);
+  if (!hasRazorpayParams && !paymentIntentId) {
     throw new HttpsError("invalid-argument", "Missing payment verification parameters.");
   }
 
   const uid = request.auth.uid;
   let userName = request.auth.token.name || request.auth.token.email?.split("@")[0] || "User";
 
-  const keySecret = (process.env.RAZORPAY_SECRET_KEY || "").trim();
-  if (!keySecret) {
-    throw new HttpsError("internal", "Razorpay secret key is not configured.");
+  // Which gateway handled this is decided by the EVENT, not the client.
+  let region = regionConfig.FALLBACK_REGION;
+  if (request.data.eventId) {
+    const evSnap = await db.collection("events").doc(request.data.eventId).get();
+    if (evSnap.exists) region = regionConfig.regionForEvent(evSnap.data());
+  } else if (request.data.paymentIntentId) {
+    // A Stripe payment intent carries no Razorpay ids, so it implies AE.
+    region = regionConfig.REGIONS.AE;
   }
 
-  const body = razorpay_order_id + "|" + razorpay_payment_id;
-  const expectedSignature = crypto.createHmac("sha256", keySecret).update(body.toString()).digest("hex");
+  // Signature check (constant-time), provider fetch and status check all
+  // happen inside the router. `verified.paid` is the PROVIDER's answer,
+  // never the client's claim.
+  const verified = await gatewayRouter.verifyPayment({
+    region,
+    payload: request.data,
+  });
 
-  if (expectedSignature !== razorpay_signature) {
-    logger.error("Payment signature verification failed");
-    throw new HttpsError("permission-denied", "Payment signature is invalid.");
+  if (!verified.paid) {
+    throw new HttpsError("failed-precondition", "The payment did not complete.");
   }
 
-  // Event, host and amounts come from the order itself (notes were written
-  // by createOrder), not from the request, so they can't be altered by the
-  // client after paying.
-  const razorpay = getRazorpay();
-  if (!razorpay) {
-    throw new HttpsError("internal", "Razorpay is not configured on the server.");
-  }
-  let order;
-  try {
-    order = await razorpay.orders.fetch(razorpay_order_id);
-  } catch (e) {
-    logger.error("Could not fetch Razorpay order for verification", e);
-    throw new HttpsError("internal", "Could not verify the payment order.");
-  }
-  const notes = order.notes || {};
+  // Event, host and amounts come from the PROVIDER's own order metadata
+  // (written by createOrder), not from the request, so they cannot be
+  // altered by the client after paying.
+  const notes = verified.notes || {};
   if (!notes.eventId || notes.userId !== uid) {
     throw new HttpsError("permission-denied", "This payment does not belong to this account.");
   }
@@ -606,12 +762,35 @@ exports.verifyPayment = onCall({ region: REGION, cpu: 0.25, secrets: ["RAZORPAY_
   const eventId = notes.eventId;
   const eventTitle = notes.eventTitle || "Unknown Event";
   const hostUid = notes.hostUid;
-  const platformFee = parseFloat(notes.platformFee || "0") || 0;
-  const totalAmount = order.amount / 100;
-  const amount = notes.eventPrice
-    ? parseFloat(notes.eventPrice)
-    : Number((totalAmount - platformFee).toFixed(2));
   const waiverApplied = notes.waiverApplied === "true";
+
+  // Re-resolve the region from the order's own metadata and confirm the
+  // provider charged the currency we asked for. A mismatch means
+  // something is badly wrong — fail rather than write a booking.
+  region = regionConfig.regionByCode(notes.countryCode) || region;
+  if (verified.currencyCode !== region.currencyCode) {
+    logger.error("[Payment] Currency mismatch at verification", {
+      charged: verified.currencyCode,
+      expected: region.currencyCode,
+      eventId,
+    });
+    throw new HttpsError("internal", "Payment currency did not match the event.");
+  }
+
+  const cur = region.currencyCode;
+  const totalMoney = Money.fromMinor(verified.amountMinor, cur);
+  const platformFeeMoney = Money.fromMinor(
+    parseInt(notes.platformFeeMinor || "0", 10) || 0, cur);
+  const taxMoney = Money.fromMinor(
+    parseInt(notes.taxMinor || "0", 10) || 0, cur);
+  const amountMoney = Money.fromMinor(
+    parseInt(notes.ticketPriceMinor || "0", 10) || 0, cur);
+
+  // Legacy major-unit names, so the rest of this function and every
+  // existing reader keep working unchanged.
+  const totalAmount = totalMoney.major;
+  const platformFee = platformFeeMoney.major;
+  const amount = amountMoney.major;
 
   try {
     const userDoc = await db.collection("users").doc(uid).get();
@@ -624,7 +803,10 @@ exports.verifyPayment = onCall({ region: REGION, cpu: 0.25, secrets: ["RAZORPAY_
     const eventRef = db.collection("events").doc(eventId);
     const paymentRef = eventRef.collection("attendeePayments").doc(uid);
     const userRef = db.collection("users").doc(uid);
-    const globalPaymentRef = db.collection("payment").doc(razorpay_payment_id);
+    // Keyed on the provider's own payment id, whichever provider it is,
+    // so a retried verification is idempotent on both rails.
+    const globalPaymentRef =
+      db.collection("payment").doc(verified.providerPaymentId);
     const benefitRef = db.collection("feeBenefits").doc(uid);
 
     const alreadyProcessed = await db.runTransaction(async (tx) => {
@@ -638,10 +820,26 @@ exports.verifyPayment = onCall({ region: REGION, cpu: 0.25, secrets: ["RAZORPAY_
         eventId, eventTitle, userId: uid, userName, hostUid,
         amount, platformFee, totalAmount, waiverApplied,
         status: "confirmed",
-        paymentMethod: paymentMethod || "Unknown",
-        transactionId: razorpay_payment_id,
+        paymentMethod: verified.method || paymentMethod || "Unknown",
+        transactionId: verified.providerPaymentId,
         createdAt: FieldValue.serverTimestamp(),
         confirmedAt: FieldValue.serverTimestamp(),
+
+        // Every financial record carries its own country, currency and
+        // exact minor-unit amounts, so no later reader has to guess what
+        // a bare number means.
+        countryCode: region.countryCode,
+        currencyCode: cur,
+        currencyExponent: region.currencyExponent,
+        amountMinor: amountMoney.minor,
+        platformFeeMinor: platformFeeMoney.minor,
+        taxAmountMinor: taxMoney.minor,
+        totalAmountMinor: totalMoney.minor,
+        hostNetPayableMinor:
+          amountMoney.minus(platformFeeMoney).floorAtZero.minor,
+        paymentGateway: region.gateway,
+        paymentStatus: "paid",
+        providerOrderId: verified.providerOrderId,
       });
 
       const eventUpdates = { attendeeUids: FieldValue.arrayUnion(uid) };
@@ -651,8 +849,13 @@ exports.verifyPayment = onCall({ region: REGION, cpu: 0.25, secrets: ["RAZORPAY_
       tx.update(eventRef, eventUpdates);
 
       tx.set(paymentRef, {
-        status: "paid", userName, transactionId: razorpay_payment_id,
-        paymentMethod: paymentMethod || "Unknown", amount: totalAmount,
+        status: "paid", userName,
+        transactionId: verified.providerPaymentId,
+        paymentMethod: verified.method || paymentMethod || "Unknown",
+        amount: totalAmount,
+        amountMinor: totalMoney.minor,
+        currencyCode: cur,
+        countryCode: region.countryCode,
         paidAt: FieldValue.serverTimestamp(), eventId,
       }, { merge: true });
 
@@ -661,8 +864,13 @@ exports.verifyPayment = onCall({ region: REGION, cpu: 0.25, secrets: ["RAZORPAY_
       tx.set(globalPaymentRef, {
         amount: totalAmount,
         createdAt: FieldValue.serverTimestamp(),
-        currency: "INR", eventId: eventId, orderId: razorpay_order_id,
-        paymentId: razorpay_payment_id, paymentMethod: paymentMethod || "Unknown",
+        currency: cur, currencyCode: cur,
+        countryCode: region.countryCode,
+        amountMinor: totalMoney.minor,
+        paymentGateway: region.gateway,
+        eventId: eventId, orderId: verified.providerOrderId,
+        paymentId: verified.providerPaymentId,
+        paymentMethod: verified.method || paymentMethod || "Unknown",
         status: "Success", uid: uid, username: userName, verified: true,
       });
 
@@ -861,28 +1069,73 @@ exports.savePayoutDetails = onCall(
     if (!request.auth) throw new HttpsError("unauthenticated", "Must be logged in.");
 
     const uid = request.auth.uid;
-    const { payoutMethod, upiId, name, ifsc, accountNumber, bankName } = request.data;
-    const isUpi = payoutMethod === "upi";
 
-    if (isUpi) {
-      if (!upiId) throw new HttpsError("invalid-argument", "Missing UPI ID.");
-    } else if (payoutMethod === "bank") {
-      if (!name || !ifsc || !accountNumber) {
-        throw new HttpsError("invalid-argument", "Missing bank details.");
-      }
-    } else {
-      throw new HttpsError("invalid-argument", "payoutMethod must be 'upi' or 'bank'.");
+    // ── Free-only market gate ─────────────────────────────────────────────
+    //
+    // A free-only market never moves money, so there is nothing to pay out
+    // and no reason to hold a host's bank details. Collecting them "just in
+    // case" would mean storing account identifiers that serve no purpose.
+    //
+    // Gated on the ACCOUNT's market, not on the payout country: an
+    // India-market host may still legitimately nominate a UAE bank account,
+    // and that path is unchanged.
+    const accountSnap = await db.collection("users").doc(uid).get();
+    const accountMarket = regionConfig.marketForUser(
+      accountSnap.exists ? accountSnap.data() : {}
+    );
+    if (regionConfig.isFreeOnlyMarket(accountMarket)) {
+      throw new HttpsError(
+        "failed-precondition",
+        `TheyDi runs as a free platform in ${accountMarket.countryName}, so ` +
+          "hosts are not paid out and no bank details are needed.",
+      );
+    }
+
+    // The payout country comes from the request but is validated against
+    // the supported list, so a client cannot invent a third country to
+    // sidestep either rail's rules. Omitted country falls back to India,
+    // which keeps every existing Indian client build working unchanged.
+    const region =
+      regionConfig.regionByCode(request.data.countryCode) ||
+      regionConfig.FALLBACK_REGION;
+
+    // Full re-validation server-side. The Flutter validators are a
+    // convenience; this is the one that counts. Rejects an IFSC sent for
+    // a UAE host, a UPI id for a UAE host, a bad IBAN checksum, and so on.
+    let clean;
+    try {
+      clean = regionConfig.validatePayoutPayload(request.data, region);
+    } catch (validationErr) {
+      throw new HttpsError("invalid-argument", validationErr.message);
     }
 
     let payoutDoc;
     try {
+      const isUpi = clean.payoutMethod === "upi";
       payoutDoc = {
-        payoutMethod,
-        name: name || null,
-        bankName: !isUpi ? (bankName || null) : null,
-        upiId: isUpi ? encryptField(upiId) : null,
-        accountNumber: !isUpi ? encryptField(accountNumber) : null,
-        ifsc: !isUpi ? encryptField(ifsc) : null,
+        payoutMethod: clean.payoutMethod,
+        countryCode: region.countryCode,
+        payoutCurrency: region.currencyCode,
+        name: clean.name || null,
+        bankName: clean.bankName || null,
+
+        // Account identifiers are encrypted at rest. Which fields exist
+        // depends on the rail: IFSC + account number in India, IBAN +
+        // optional SWIFT in the UAE. The other set is explicitly null so
+        // a stale value from a previous country can never linger.
+        upiId: isUpi ? encryptField(clean.upiId) : null,
+        accountNumber: clean.accountNumber
+          ? encryptField(clean.accountNumber) : null,
+        ifsc: clean.ifsc ? encryptField(clean.ifsc) : null,
+        iban: clean.iban ? encryptField(clean.iban) : null,
+        swiftBic: clean.swiftBic ? encryptField(clean.swiftBic) : null,
+
+        // Tax registration is optional in both jurisdictions — not every
+        // host is GST or VAT registered, and the platform must not assume
+        // they are.
+        taxId: clean.gstin || clean.trn || null,
+        taxRegistered: Boolean(clean.gstin || clean.trn),
+
         updatedAt: FieldValue.serverTimestamp(),
       };
     } catch (encErr) {
@@ -897,7 +1150,17 @@ exports.savePayoutDetails = onCall(
 
       await db.collection("users").doc(uid).set({
         payoutSetupCompleted: true,
-        payoutMode: payoutMethod,
+        payoutMode: clean.payoutMethod,
+        payoutCountryCode: region.countryCode,
+        payoutCurrency: region.currencyCode,
+        taxRegistered: payoutDoc.taxRegistered,
+
+        // Saving bank details is NOT the same as being able to receive
+        // money. The provider still has to verify the beneficiary, so
+        // this stays 'pending_verification' until a provider webhook
+        // says otherwise. Never set payoutReady true from here.
+        payoutKycStatus: "pending_verification",
+        payoutReady: false,
       }, { merge: true });
 
       // If an event already ended and its payout was parked as
@@ -910,14 +1173,21 @@ exports.savePayoutDetails = onCall(
         if (!blocked.empty) {
           const unblock = db.batch();
           blocked.docs.forEach((d) =>
-            unblock.update(d.ref, { status: "pending", payoutDetailsAvailable: true }));
+            unblock.update(d.ref, {
+              // Details exist, but eligibility is still the provider's
+              // call. 'awaiting_kyc' is a holding state, not 'pending'.
+              status: "awaiting_kyc",
+              payoutDetailsAvailable: true,
+              countryCode: region.countryCode,
+              payoutCurrency: region.currencyCode,
+            }));
           await unblock.commit();
         }
       } catch (unblockErr) {
         logger.error("[Payout] Could not unblock waiting payouts:", unblockErr);
       }
 
-      logger.info(`[Payout] Saved payout details for UID: ${uid} (method: ${payoutMethod})`);
+      logger.info(`[Payout] Saved payout details for UID: ${uid} (method: ${clean.payoutMethod}, country: ${region.countryCode})`);
       return { success: true };
     } catch (e) {
       logger.error("[Payout] Failed to save payout details:", e);
@@ -1218,14 +1488,56 @@ async function processEventCompletion(eventId) {
     // ── Check whether the host has set up bank/UPI details ──
     const payoutDetailsDoc = await db.collection("users").doc(hostUid)
       .collection("private").doc("payoutDetails").get();
-    const hasPayoutDetails = payoutDetailsDoc.exists && !!payoutDetailsDoc.data().payoutMethod;
+    const payoutDetailsData = payoutDetailsDoc.exists ? payoutDetailsDoc.data() : {};
+    const hasPayoutDetails = payoutDetailsDoc.exists && !!payoutDetailsData.payoutMethod;
+
+    // A payout settles in the EVENT's currency, through the rails of the
+    // host's own payout country. There is no conversion step anywhere in
+    // this path, and there must never be one added without an explicitly
+    // recorded rate.
+    const payoutRegion = regionConfig.regionForEvent(eventData);
+    const hostRegion = regionConfig.regionForHostPayout({
+      ...(hostDoc.exists ? hostDoc.data() : {}),
+      payoutCountryCode: payoutDetailsData.countryCode,
+    });
+
+    // Saving bank details is not the same as being cleared to receive
+    // money. Only a provider verification may set payoutReady, so a host
+    // who has merely typed an IBAN in is held, not paid.
+    const hostIsVerified = hostDoc.exists && hostDoc.data().payoutReady === true;
+
+    // A host registered to settle in one country cannot be paid for an
+    // event priced in another. Flag it for an admin rather than guess.
+    const currencyMismatch =
+      hasPayoutDetails && hostRegion.currencyCode !== payoutRegion.currencyCode;
+
+    let payoutStatus;
+    if (!hasPayoutDetails) {
+      payoutStatus = "blocked_no_details";
+    } else if (currencyMismatch) {
+      payoutStatus = "blocked_currency_mismatch";
+    } else if (!hostIsVerified) {
+      payoutStatus = "awaiting_kyc";
+    } else {
+      payoutStatus = "pending";
+    }
 
     if (!hasPayoutDetails) {
       logger.warn(
-        `[EventCompletion] Host ${hostUid} has NO payout details but is owed ₹${totalPending} for event ${eventId}. ` +
+        `[EventCompletion] Host ${hostUid} has NO payout details but is owed ` +
+        `${payoutRegion.currencyCode} ${totalPending} for event ${eventId}. ` +
         `Creating payout with status "blocked_no_details" and alerting admin.`
       );
     }
+    if (currencyMismatch) {
+      logger.error(
+        `[EventCompletion] Currency mismatch for host ${hostUid}: event settles ` +
+        `in ${payoutRegion.currencyCode} but host is set up for ` +
+        `${hostRegion.currencyCode}. Payout held for admin review.`
+      );
+    }
+
+    const totalMoney = Money.fromMajor(totalPending, payoutRegion.currencyCode);
 
     const payoutRef = await db.collection("payouts").add({
       hostUid,
@@ -1233,8 +1545,18 @@ async function processEventCompletion(eventId) {
       eventTitle: eventData.title || "Unknown Event",
       bookingIds: eligibleBookingIds,
       totalAmount: totalPending,
-      status: hasPayoutDetails ? "pending" : "blocked_no_details",
+
+      // Currency-explicit, so an admin report never sums INR with AED.
+      totalAmountMinor: totalMoney.minor,
+      currencyCode: payoutRegion.currencyCode,
+      currencyExponent: payoutRegion.currencyExponent,
+      countryCode: payoutRegion.countryCode,
+      hostCountryCode: hostRegion.countryCode,
+      paymentGateway: payoutRegion.gateway,
+
+      status: payoutStatus,
       payoutDetailsAvailable: hasPayoutDetails,
+      hostVerified: hostIsVerified,
       createdAt: FieldValue.serverTimestamp(),
       completedAt: null,
       completedBy: null,
@@ -1245,7 +1567,7 @@ async function processEventCompletion(eventId) {
     if (!hasPayoutDetails) {
       await db.collection("admin_alerts").add({
         type: "payout_no_details",
-        message: `Host ${hostUid} is owed ₹${totalPending} for event "${eventData.title || eventId}" but has not set up bank/UPI details.`,
+        message: `Host ${hostUid} is owed ${payoutRegion.currencyCode} ${totalPending} for event "${eventData.title || eventId}" but has not set up bank/UPI details.`,
         hostUid,
         eventId,
         payoutId: payoutRef.id,
@@ -1256,7 +1578,7 @@ async function processEventCompletion(eventId) {
       // Notify the host to add their payout details
       await db.collection("users").doc(hostUid).collection("notifications").add({
         title: "⚠️ Payout details missing",
-        body: `Your event "${eventData.title || "your event"}" has ended and you're owed ₹${totalPending.toFixed(0)}, but you haven't set up your bank/UPI details yet. Please add them in your Host Dashboard so we can transfer your earnings.`,
+        body: `Your event "${eventData.title || "your event"}" has ended and you're owed ${payoutRegion.currencyCode} ${totalPending.toFixed(0)}, but you haven't set up your bank/UPI details yet. Please add them in your Host Dashboard so we can transfer your earnings.`,
         type: "system",
         eventId,
         createdAt: FieldValue.serverTimestamp(),
@@ -1275,7 +1597,7 @@ async function processEventCompletion(eventId) {
     }
     await bookingBatch.commit();
 
-    logger.info(`[EventCompletion] Created payout ${payoutId} for ₹${totalPending} for event ${eventId}`);
+    logger.info(`[EventCompletion] Created payout ${payoutId} for ${payoutRegion.currencyCode} ${totalPending} for event ${eventId}`);
   } else {
     logger.info(`[EventCompletion] No payout created for event ${eventId}.`);
   }
@@ -1307,6 +1629,12 @@ async function processEventCompletion(eventId) {
         let hostBody;
         let hostNotificationBody;
 
+        // Host-facing amounts are quoted in the event's own settlement
+        // currency, never converted. Events with no currency recorded are
+        // pre-UAE INR events.
+        const payoutCurrency =
+          regionConfig.regionForEvent(eventData).currencyCode;
+
         if (!hasBookings) {
           // No one booked — free or paid, doesn't matter, nothing to pay out.
           hostBody = `
@@ -1327,12 +1655,12 @@ async function processEventCompletion(eventId) {
             <p style="color:#4B5563;font-size:15px;line-height:24px;margin:0 0 30px 0;">
               Your event "${eventTitle}" has been successfully completed.
               <br><br>
-              Your payout of ₹${totalPending.toFixed(0)} is being reviewed and will be transferred to your registered bank/UPI account manually by our team.
+              Your payout of ${payoutCurrency} ${totalPending.toFixed(0)} is being reviewed and will be transferred to your registered bank/UPI account manually by our team.
               <br><br>
               Thank you for hosting on TheyDi!
             </p>
           `;
-          hostNotificationBody = `"${eventTitle}" is now marked as completed. Payout of ₹${totalPending.toFixed(0)} pending.`;
+          hostNotificationBody = `"${eventTitle}" is now marked as completed. Payout of ${payoutCurrency} ${totalPending.toFixed(0)} pending.`;
         } else if (hasPayout && !hasPayoutDetails) {
           // Real money is owed but host hasn't set up bank/UPI.
           hostBody = `
@@ -1340,12 +1668,12 @@ async function processEventCompletion(eventId) {
             <p style="color:#4B5563;font-size:15px;line-height:24px;margin:0 0 30px 0;">
               Your event "${eventTitle}" has been successfully completed.
               <br><br>
-              You've earned ₹${totalPending.toFixed(0)} from this event, but we don't have your bank or UPI details on file yet. Please open the TheyDi app, go to your Host Dashboard, and add your payout details so we can transfer your earnings.
+              You've earned ${payoutCurrency} ${totalPending.toFixed(0)} from this event, but we don't have your bank or UPI details on file yet. Please open the TheyDi app, go to your Host Dashboard, and add your payout details so we can transfer your earnings.
               <br><br>
               Thank you for hosting on TheyDi!
             </p>
           `;
-          hostNotificationBody = `"${eventTitle}" is completed. You're owed ₹${totalPending.toFixed(0)} — please add your bank/UPI details to receive your payout.`;
+          hostNotificationBody = `"${eventTitle}" is completed. You're owed ${payoutCurrency} ${totalPending.toFixed(0)} — please add your bank/UPI details to receive your payout.`;
         } else {
           // Bookings exist (free RSVPs, or paid bookings that net to ₹0) but nothing is owed.
           hostBody = `
@@ -1721,6 +2049,10 @@ exports.cancelEventAndRefund = onCall({ region: REGION, secrets: ["RAZORPAY_KEY_
     const transactionId = bData.transactionId;
     const isPaidBooking = bData.totalAmount > 0 && transactionId;
 
+    // A refund goes out in the currency the money came in. Bookings
+    // written before currencyCode existed are INR, which is correct.
+    const bookingCurrency = bData.currencyCode || "INR";
+
     if (isPaidBooking && razorpay) {
       try {
         await razorpay.payments.refund(transactionId, {
@@ -1739,7 +2071,7 @@ exports.cancelEventAndRefund = onCall({ region: REGION, secrets: ["RAZORPAY_KEY_
 
           const refundBody = `
             <h2 style="color: #000000; font-size: 20px; font-weight: 600; margin: 0 0 16px 0;">Hello ${attendeeName},</h2>
-            <p style="color: #4B5563; font-size: 15px; line-height: 24px; margin: 0 0 30px 0; white-space: pre-wrap;">The event "${eventData.title}" was cancelled by the host.\n\nA full refund of ₹${bData.totalAmount.toFixed(0)} has been initiated and will reflect in your original payment method in 5-7 business days.</p>
+            <p style="color: #4B5563; font-size: 15px; line-height: 24px; margin: 0 0 30px 0; white-space: pre-wrap;">The event "${eventData.title}" was cancelled by the host.\n\nA full refund of ${bookingCurrency} ${bData.totalAmount.toFixed(0)} has been initiated and will reflect in your original payment method in 5-7 business days.</p>
           `;
 
           await transporter.sendMail({
@@ -1751,7 +2083,7 @@ exports.cancelEventAndRefund = onCall({ region: REGION, secrets: ["RAZORPAY_KEY_
 
           await db.collection("users").doc(bData.userId).collection("notifications").add({
             title: 'Refund Initiated',
-            body: `"${eventData.title}" was cancelled. ₹${bData.totalAmount.toFixed(0)} is being refunded in full.`,
+            body: `"${eventData.title}" was cancelled. ${bookingCurrency} ${bData.totalAmount.toFixed(0)} is being refunded in full.`,
             type: 'system', eventId: eventId,
             createdAt: FieldValue.serverTimestamp(), isRead: false,
           });
@@ -1765,7 +2097,7 @@ exports.cancelEventAndRefund = onCall({ region: REGION, secrets: ["RAZORPAY_KEY_
       }
     } else if (isPaidBooking && !razorpay) {
       logger.error(
-        `[cancelEventAndRefund] Razorpay not configured — cannot refund paid booking ${bookingDoc.id} (₹${bData.totalAmount}) for event ${eventId}.`
+        `[cancelEventAndRefund] Razorpay not configured — cannot refund paid booking ${bookingDoc.id} (${bookingCurrency} ${bData.totalAmount}) for event ${eventId}.`
       );
 
       await bookingDoc.ref.update({
@@ -1775,7 +2107,7 @@ exports.cancelEventAndRefund = onCall({ region: REGION, secrets: ["RAZORPAY_KEY_
 
       await db.collection("admin_alerts").add({
         type: "refund_config_error",
-        message: `Razorpay not configured — booking ${bookingDoc.id} for event ${eventId} needs a manual refund of ₹${bData.totalAmount}.`,
+        message: `Razorpay not configured — booking ${bookingDoc.id} for event ${eventId} needs a manual refund of ${bookingCurrency} ${bData.totalAmount}.`,
         bookingId: bookingDoc.id, eventId,
         createdAt: FieldValue.serverTimestamp(), resolved: false,
       });
@@ -1865,7 +2197,7 @@ exports.processRefund = onDocumentCreated({ document: "refunds/{refundId}", regi
 
       const refundBody = `
         <h2 style="color: #000000; font-size: 20px; font-weight: 600; margin: 0 0 16px 0;">Hello ${attendeeName},</h2>
-        <p style="color: #4B5563; font-size: 15px; line-height: 24px; margin: 0 0 30px 0; white-space: pre-wrap;">You have successfully left "${eventTitle}".\n\nA partial refund of ₹${refundData.refundAmount} (after a 10% cancellation fee) has been initiated and will reflect in your original payment method in 5-7 business days.</p>
+        <p style="color: #4B5563; font-size: 15px; line-height: 24px; margin: 0 0 30px 0; white-space: pre-wrap;">You have successfully left "${eventTitle}".\n\nA partial refund of ${refundData.currencyCode || "INR"} ${refundData.refundAmount} (after a 10% cancellation fee) has been initiated and will reflect in your original payment method in 5-7 business days.</p>
       `;
       await transporter.sendMail({
         from: `"TheyDi" <${process.env.GMAIL_USER}>`,
@@ -1949,8 +2281,18 @@ exports.sendPushOnNotification = onDocumentCreated(
 //   creditTransactions/{id}          — append-only ledger
 //
 // Reward per 5-member milestone:
-//   Normal : up to ₹5   (1 % of sum of referred-user booking amounts)
-//   Women  : up to ₹10  (2 % of sum of referred-user booking amounts)
+//   Normal : up to 5   (1 % of sum of referred-user booking amounts)
+//   Women  : up to 10  (2 % of sum of referred-user booking amounts)
+//
+// CURRENCY: a credit ledger is denominated in ONE currency — the
+// referrer's own account currency — and is recorded on the stats doc as
+// `currencyCode`. An AED credit can never be redeemed against an INR
+// booking, or the reverse: there is no approved conversion mechanism, so
+// the redemption is refused rather than converted. The caps above are
+// therefore per-currency amounts, not rupees specifically.
+// ⚠️ TODO(product): the AED caps are currently the same numbers as the
+// INR ones, which is almost certainly not the intended value. Set them
+// per-currency before UAE launch.
 //
 // A milestone key (e.g. "normal_1", "women_2") is stored in
 // rewardedMilestones[] and is NEVER rewarded twice.
@@ -2017,6 +2359,13 @@ async function _processMilestones(referrerUid) {
 
   const normalMilestonesEarned = Math.floor(totalEligible / REFERRAL_MILESTONE_SIZE);
   const womenMilestonesEarned  = Math.floor(womenEligible  / REFERRAL_MILESTONE_SIZE);
+
+  // The referrer's own account country decides which currency their
+  // credits are issued in.
+  const referrerSnap = await db.collection("users").doc(referrerUid).get();
+  const referrerCurrency = regionConfig
+    .regionForHostPayout(referrerSnap.exists ? referrerSnap.data() : {})
+    .currencyCode;
 
   return db.runTransaction(async (tx) => {
     const snap  = await tx.get(statsRef);
@@ -2123,6 +2472,10 @@ async function _processMilestones(referrerUid) {
       creditBalance:     Number(creditBalance.toFixed(2)),
       totalCreditEarned: Number(totalCreditEarned.toFixed(2)),
       rewardedMilestones,
+      // The ledger's denomination. Set once from the referrer's account
+      // country and never changed afterwards — a balance cannot be
+      // re-denominated without converting money that was already issued.
+      currencyCode: stats.currencyCode || referrerCurrency,
       lastUpdated: FieldValue.serverTimestamp(),
     }, { merge: true });
 
@@ -2303,14 +2656,29 @@ exports.getPaymentQuoteWithCredit = onCall({ region: REGION, cpu: 0.25 }, async 
 
   const statsSnap = await db.collection("users").doc(uid)
     .collection("referralStats").doc("stats").get();
-  const creditBalance = statsSnap.exists ? (statsSnap.data().creditBalance || 0) : 0;
-  const maxCreditApplicable = Math.min(creditBalance, q.total);
+  const statsData = statsSnap.exists ? statsSnap.data() : {};
+  const creditBalance = statsData.creditBalance || 0;
+
+  // Credits are denominated. A balance in one currency cannot pay for a
+  // booking in another — there is no approved conversion — so the
+  // redeemable amount is zero when they differ, and the client is told
+  // why rather than silently seeing a credit that does not apply.
+  const creditCurrency = (statsData.currencyCode || "INR").toUpperCase();
+  const creditsRedeemable = creditCurrency === q.currencyCode;
+  const maxCreditApplicable = creditsRedeemable
+    ? Math.min(creditBalance, q.total)
+    : 0;
 
   return {
+    countryCode: q.countryCode,
+    currencyCode: q.currencyCode,
+    currencyExponent: q.currencyExponent,
+    totalMinor: q.totalMinor,
     eventPrice: q.eventPrice, listedFee: q.listedFee,
     platformFee: q.platformFee, total: q.total,
     waived: q.waived, ratePercent: q.ratePercent,
-    creditBalance, maxCreditApplicable,
+    creditBalance, creditCurrency, creditsRedeemable,
+    maxCreditApplicable,
     totalAfterCredit: Math.max(0, q.total - maxCreditApplicable),
   };
 });
@@ -2334,12 +2702,28 @@ exports.createOrderWithCredit = onCall(
     if (applyCredit) {
       await db.runTransaction(async (tx) => {
         const snap    = await tx.get(statsRef);
-        const balance = snap.exists ? (snap.data().creditBalance || 0) : 0;
+        const data    = snap.exists ? snap.data() : {};
+        const balance = data.creditBalance || 0;
+
+        // Credits are denominated. Redeeming an AED balance against an
+        // INR booking (or the reverse) would be an unrecorded currency
+        // conversion, so it is refused outright rather than converted at
+        // some implied rate.
+        const creditCurrency = (data.currencyCode || "INR").toUpperCase();
+        if (creditCurrency !== quote.currencyCode) {
+          throw new HttpsError(
+            "failed-precondition",
+            `Your Event Credit is held in ${creditCurrency} and cannot be ` +
+              `used for a booking priced in ${quote.currencyCode}.`
+          );
+        }
+
         creditDeducted = Math.min(balance, quote.total);
         remainingTotal = Math.max(0, quote.total - creditDeducted);
         if (creditDeducted > 0) {
           tx.set(statsRef, {
             creditBalance: balance - creditDeducted,
+            currencyCode: creditCurrency,
             lastUpdated: FieldValue.serverTimestamp(),
           }, { merge: true });
         }
@@ -2363,12 +2747,26 @@ exports.createOrderWithCredit = onCall(
         creditApplied: creditDeducted, status: "confirmed",
         paymentMethod: "event_credit", transactionId: `credit_${bookingRef.id}`,
         createdAt: FieldValue.serverTimestamp(), confirmedAt: FieldValue.serverTimestamp(),
+
+        // Same currency-explicit shape as a gateway booking, so credit
+        // bookings appear correctly in reports and refunds.
+        countryCode: quote.countryCode,
+        currencyCode: quote.currencyCode,
+        currencyExponent: quote.currencyExponent,
+        amountMinor: quote.ticketPriceMinor,
+        platformFeeMinor: quote.platformFeeMinor,
+        taxAmountMinor: quote.taxMinor,
+        totalAmountMinor: quote.totalMinor,
+        hostNetPayableMinor: quote.hostNetPayableMinor,
+        paymentGateway: "event_credit",
+        paymentStatus: "paid",
       });
       batch.update(db.collection("events").doc(eventId), { attendeeUids: FieldValue.arrayUnion(uid) });
       batch.set(db.collection("users").doc(uid), { eventsAttended: FieldValue.increment(1) }, { merge: true });
       await batch.commit();
       await db.collection("creditTransactions").add({
         uid, type: "credit_used", amount: -creditDeducted,
+        currencyCode: quote.currencyCode,
         eventId, bookingId: bookingRef.id,
         createdAt: FieldValue.serverTimestamp(),
       });
@@ -2616,3 +3014,220 @@ exports.backfillMissingUserProfiles = onCall(
     return { fixed, total };
   },
 );
+
+// ═══════════════════════════════════════════════════════════════════════════
+// MARKET ADMINISTRATION (spec §7)
+// ═══════════════════════════════════════════════════════════════════════════
+//
+// Admins can see each market's state, see UAE users and events separately,
+// and grant a specific user permission to create events outside their own
+// market.
+//
+// What admins deliberately CANNOT do here: turn a free-only market into a
+// paying one. `marketMode` lives in region_config.js and in firestore.rules,
+// not in a config document, because "the UAE carries no money" is tied to
+// merchant onboarding, VAT registration and legal review — not a toggle.
+// A config document that could switch on charging would mean anyone with
+// write access to one document could start taking payments in a country
+// where TheyDi is not set up to take them.
+//
+// What admins CAN do: open or close a market for new signups, which is the
+// operational switch, and is stored in config/markets/{code}.
+
+/** Shared admin assertion. Throws unless the caller is an admin. */
+async function _assertAdmin(request, tag) {
+  if (!request.auth) {
+    throw new HttpsError("unauthenticated", "Sign in required.");
+  }
+  let callerDoc;
+  try {
+    callerDoc = await db.collection("users").doc(request.auth.uid).get();
+  } catch (e) {
+    logger.error(`[${tag}] caller fetch failed:`, e.message);
+    throw new HttpsError("internal", "Could not verify admin role.");
+  }
+  if (!callerDoc.exists || callerDoc.data().isAdmin !== true) {
+    throw new HttpsError("permission-denied", "Admin access required.");
+  }
+  return callerDoc;
+}
+
+/**
+ * Market overview: per-market configuration and counts.
+ *
+ * Counts use Firestore aggregation queries so a large collection is not
+ * read document by document. `country` is matched as well as `countryCode`
+ * so pre-UAE documents are counted in the right market.
+ */
+exports.getMarketConfigAdmin = onCall({ region: REGION }, async (request) => {
+  await _assertAdmin(request, "MarketAdmin");
+
+  const out = [];
+  for (const code of regionConfig.SUPPORTED_CODES) {
+    const region = regionConfig.REGIONS[code];
+
+    let enabled = true;
+    try {
+      const cfg = await db.collection("config").doc("markets")
+        .collection("countries").doc(code).get();
+      if (cfg.exists && typeof cfg.data().enabled === "boolean") {
+        enabled = cfg.data().enabled;
+      }
+    } catch (e) {
+      logger.warn(`[MarketAdmin] config read failed for ${code}:`, e.message);
+    }
+
+    let userCount = null;
+    let eventCount = null;
+    try {
+      const u = await db.collection("users")
+        .where("marketCountryCode", "==", code).count().get();
+      userCount = u.data().count;
+      const ev = await db.collection("events")
+        .where("countryCode", "==", code).count().get();
+      eventCount = ev.data().count;
+    } catch (e) {
+      // Counts are informational. A missing index must not take the whole
+      // screen down, so report null rather than failing the call.
+      logger.warn(`[MarketAdmin] count failed for ${code}:`, e.message);
+    }
+
+    out.push({
+      countryCode: region.countryCode,
+      countryName: region.countryName,
+      currencyCode: region.currencyCode,
+      marketMode: region.marketMode,
+      paidEventsAllowed: regionConfig.allowsPaidEvents(region),
+      hostPayoutsAllowed: regionConfig.allowsHostPayouts(region),
+      enabledForSignup: enabled,
+      userCount,
+      eventCount,
+    });
+  }
+  return { markets: out };
+});
+
+/**
+ * Opens or closes a market for new signups. Does NOT and cannot change
+ * whether the market charges — see the note at the top of this section.
+ */
+exports.setMarketEnabledAdmin = onCall({ region: REGION }, async (request) => {
+  const caller = await _assertAdmin(request, "MarketAdmin");
+
+  const { countryCode, enabled } = request.data || {};
+  const region = regionConfig.regionByCode(countryCode);
+  if (!region) {
+    throw new HttpsError("invalid-argument",
+      `Unsupported country code: ${countryCode}`);
+  }
+  if (typeof enabled !== "boolean") {
+    throw new HttpsError("invalid-argument", "`enabled` must be a boolean.");
+  }
+
+  await db.collection("config").doc("markets")
+    .collection("countries").doc(region.countryCode)
+    .set({
+      enabled,
+      updatedAt: FieldValue.serverTimestamp(),
+      updatedBy: caller.id,
+    }, { merge: true });
+
+  logger.info("[MarketAdmin] market availability changed", {
+    countryCode: region.countryCode, enabled, by: caller.id,
+  });
+  return { countryCode: region.countryCode, enabled };
+});
+
+/**
+ * Grants or revokes permission for one user to create events in a market
+ * other than their own (spec §3, §7).
+ *
+ * This is the "authorised process" the spec refers to. It is admin-only in
+ * three independent places: here, in the Firestore rules for /users (which
+ * refuse any self-edit of crossMarketEventApproval), and in the event-create
+ * rule that reads the granted list.
+ *
+ * Note what a grant does NOT do: it never unlocks charging. A user granted
+ * UAE event creation still creates FREE UAE events, because the free-only
+ * rule is attached to the event's country, not to the host's permission.
+ */
+exports.setCrossMarketApprovalAdmin = onCall(
+  { region: REGION },
+  async (request) => {
+    const caller = await _assertAdmin(request, "MarketAdmin");
+
+    const { uid, countryCodes } = request.data || {};
+    if (!uid || typeof uid !== "string") {
+      throw new HttpsError("invalid-argument", "`uid` is required.");
+    }
+    if (!Array.isArray(countryCodes)) {
+      throw new HttpsError("invalid-argument",
+        "`countryCodes` must be an array (empty array revokes all).");
+    }
+
+    const clean = [];
+    for (const c of countryCodes) {
+      const r = regionConfig.regionByCode(c);
+      if (!r) {
+        throw new HttpsError("invalid-argument",
+          `Unsupported country code: ${c}`);
+      }
+      if (!clean.includes(r.countryCode)) clean.push(r.countryCode);
+    }
+
+    const target = await db.collection("users").doc(uid).get();
+    if (!target.exists) {
+      throw new HttpsError("not-found", "User not found.");
+    }
+
+    await db.collection("users").doc(uid).set({
+      [regionConfig.CROSS_MARKET_APPROVAL_FIELD]: clean,
+      crossMarketApprovalUpdatedAt: FieldValue.serverTimestamp(),
+      crossMarketApprovalUpdatedBy: caller.id,
+    }, { merge: true });
+
+    logger.info("[MarketAdmin] cross-market approval set", {
+      uid, countryCodes: clean, by: caller.id,
+    });
+    return { uid, countryCodes: clean };
+  },
+);
+
+/**
+ * Moves a user between markets. Admin-only, because the Firestore rules
+ * freeze `marketCountryCode` against self-edits — that freeze is what stops
+ * a user flipping to India to unlock paid events.
+ *
+ * Recorded with who did it and when, since it changes what a person may do
+ * commercially and that should not be silently rewritable.
+ */
+exports.setUserMarketAdmin = onCall({ region: REGION }, async (request) => {
+  const caller = await _assertAdmin(request, "MarketAdmin");
+
+  const { uid, countryCode } = request.data || {};
+  if (!uid || typeof uid !== "string") {
+    throw new HttpsError("invalid-argument", "`uid` is required.");
+  }
+  const region = regionConfig.regionByCode(countryCode);
+  if (!region) {
+    throw new HttpsError("invalid-argument",
+      `Unsupported country code: ${countryCode}`);
+  }
+
+  const target = await db.collection("users").doc(uid).get();
+  if (!target.exists) throw new HttpsError("not-found", "User not found.");
+
+  const previous = regionConfig.marketForUser(target.data()).countryCode;
+
+  await db.collection("users").doc(uid).set({
+    [regionConfig.MARKET_FIELD]: region.countryCode,
+    marketPreviousCountryCode: previous,
+    marketUpdatedAt: FieldValue.serverTimestamp(),
+    marketUpdatedBy: caller.id,
+  }, { merge: true });
+
+  logger.info("[MarketAdmin] user market changed", {
+    uid, from: previous, to: region.countryCode, by: caller.id,
+  });
+  return { uid, from: previous, to: region.countryCode };
+});

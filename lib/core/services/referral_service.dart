@@ -125,6 +125,10 @@ class ReferralStats {
   final int totalEligible;
   final int womenEligible;
   final double creditBalance;
+
+  /// ISO 4217 code the credit balance is held in. Defaults to INR: no
+  /// AED credit could exist before this field did.
+  final String currencyCode;
   final double totalCreditEarned;
   final List<String> rewardedMilestones;
   final String referralCode;
@@ -145,6 +149,7 @@ class ReferralStats {
     required this.totalEligible,
     required this.womenEligible,
     required this.creditBalance,
+    this.currencyCode = 'INR',
     required this.totalCreditEarned,
     required this.rewardedMilestones,
     required this.referralCode,
@@ -176,6 +181,8 @@ class ReferralStats {
       totalEligible: totalEligible,
       womenEligible: womenEligible,
       creditBalance: (m['creditBalance'] as num?)?.toDouble() ?? 0.0,
+      currencyCode:
+          (m['currencyCode'] as String?)?.toUpperCase() ?? 'INR',
       totalCreditEarned:
           (m['totalCreditEarned'] as num?)?.toDouble() ?? 0.0,
       rewardedMilestones:

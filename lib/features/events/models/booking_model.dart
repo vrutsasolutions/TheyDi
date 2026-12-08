@@ -1,5 +1,8 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 
+import '../../../core/constants/region_constants.dart';
+import '../../../core/services/currency_service.dart';
+
 enum BookingStatus { pending, confirmed, cancelled, refunded }
 
 class BookingModel {
@@ -18,6 +21,27 @@ class BookingModel {
   final DateTime createdAt;
   final DateTime? confirmedAt;
 
+  // ── Regional / financial fields ──────────────────────────────────────────
+  //
+  // Currency is a property of the TRANSACTION, not a display preference.
+  // Once written it never changes — a refund two months later must go out
+  // in the same currency it came in, whatever the user's account says by
+  // then.
+  final String countryCode;
+  final String currencyCode;
+  final int currencyExponent;
+  final int amountMinor;
+  final int platformFeeMinor;
+  final int totalAmountMinor;
+  final int taxAmountMinor;
+
+  /// Which gateway processed this — 'razorpay' | 'stripe'. Needed so a
+  /// refund is routed back through the provider that took the money.
+  final String paymentGateway;
+
+  /// 'created' | 'paid' | 'failed' | 'refunded' | 'partially_refunded'.
+  final String paymentStatus;
+
   const BookingModel({
     required this.id,
     required this.eventId,
@@ -33,7 +57,44 @@ class BookingModel {
     this.transactionId,
     required this.createdAt,
     this.confirmedAt,
+    this.countryCode = 'IN',
+    this.currencyCode = 'INR',
+    this.currencyExponent = 2,
+    this.amountMinor = 0,
+    this.platformFeeMinor = 0,
+    this.totalAmountMinor = 0,
+    this.taxAmountMinor = 0,
+    this.paymentGateway = 'razorpay',
+    this.paymentStatus = 'paid',
   });
+
+  // ── Money getters — use these, not the raw doubles ───────────────────────
+
+  RegionConfig get region =>
+      RegionConstants.byCurrency(currencyCode) ??
+      RegionConstants.byCode(countryCode) ??
+      RegionConstants.fallback;
+
+  Money get amountMoney => amountMinor > 0
+      ? Money.fromMinor(amountMinor, currencyCode)
+      : Money.fromMajor(amount, currencyCode);
+
+  Money get platformFeeMoney => platformFeeMinor > 0
+      ? Money.fromMinor(platformFeeMinor, currencyCode)
+      : Money.fromMajor(platformFee, currencyCode);
+
+  Money get totalAmountMoney => totalAmountMinor > 0
+      ? Money.fromMinor(totalAmountMinor, currencyCode)
+      : Money.fromMajor(totalAmount, currencyCode);
+
+  Money get taxMoney => Money.fromMinor(taxAmountMinor, currencyCode);
+
+  /// What the host actually receives: ticket price less our commission.
+  Money get hostNetMoney => (amountMoney - platformFeeMoney).floorAtZero;
+
+  String get amountLabel => CurrencyService.format(amountMoney);
+  String get totalLabel => CurrencyService.format(totalAmountMoney);
+  String get platformFeeLabel => CurrencyService.format(platformFeeMoney);
 
   factory BookingModel.fromFirestore(DocumentSnapshot doc) {
     final data = doc.data() as Map<String, dynamic>;
@@ -92,6 +153,18 @@ class BookingModel {
       transactionId: data['transactionId'],
       createdAt: parseDateTime(data['createdAt']),
       confirmedAt: parseNullableDateTime(data['confirmedAt']),
+
+      // Legacy bookings carry no currency. Reading them as INR is correct,
+      // not a guess: no AED booking could exist before this field did.
+      countryCode: (data['countryCode'] as String?) ?? 'IN',
+      currencyCode: (data['currencyCode'] as String?) ?? 'INR',
+      currencyExponent: (data['currencyExponent'] as int?) ?? 2,
+      amountMinor: (data['amountMinor'] as int?) ?? 0,
+      platformFeeMinor: (data['platformFeeMinor'] as int?) ?? 0,
+      totalAmountMinor: (data['totalAmountMinor'] as int?) ?? 0,
+      taxAmountMinor: (data['taxAmountMinor'] as int?) ?? 0,
+      paymentGateway: (data['paymentGateway'] as String?) ?? 'razorpay',
+      paymentStatus: (data['paymentStatus'] as String?) ?? 'paid',
     );
   }
 
@@ -111,15 +184,34 @@ class BookingModel {
       'createdAt': Timestamp.fromDate(createdAt),
       'confirmedAt':
           confirmedAt != null ? Timestamp.fromDate(confirmedAt!) : null,
+
+      // Every financial record carries its own currency and country, so no
+      // reader ever has to infer what a bare number means.
+      'countryCode': countryCode,
+      'currencyCode': currencyCode,
+      'currencyExponent': currencyExponent,
+      'amountMinor': amountMoney.minor,
+      'platformFeeMinor': platformFeeMoney.minor,
+      'totalAmountMinor': totalAmountMoney.minor,
+      'taxAmountMinor': taxAmountMinor,
+      'paymentGateway': paymentGateway,
+      'paymentStatus': paymentStatus,
     };
   }
 
-  /// Calculate platform fee (10% of event price)
+  /// ⚠️ DEPRECATED — client-side fee maths.
+  ///
+  /// The platform fee is calculated SERVER-SIDE by `getPricingQuote` /
+  /// `createOrder` and is never trusted from the client. These two helpers
+  /// remain only so existing call sites compile; they must not be used to
+  /// decide what anyone is charged. They also assume INR and so are wrong
+  /// for AED events by construction.
+  @Deprecated('Use the server quote from getPricingQuote instead.')
   static double calculatePlatformFee(double eventPrice) {
     return (eventPrice * 0.10).roundToDouble();
   }
 
-  /// Calculate total including platform fee
+  @Deprecated('Use the server quote from getPricingQuote instead.')
   static double calculateTotal(double eventPrice) {
     return eventPrice + calculatePlatformFee(eventPrice);
   }

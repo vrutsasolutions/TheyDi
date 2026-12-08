@@ -648,7 +648,7 @@ class _EventDetailScreenState extends ConsumerState<EventDetailScreen> {
         } else if (_approvalType == 'Host Approval') {
           label = 'Request to Join';
         } else {
-          label = 'Join for ₹${_event.price.toInt()}';
+          label = 'Join for ${_event.priceLabel}';
         }
 
       case _BookingState.pending:
@@ -657,7 +657,7 @@ class _EventDetailScreenState extends ConsumerState<EventDetailScreen> {
         outlineColor = Colors.amber;
 
       case _BookingState.approvedAwaitPay:
-        label = '✓ Joined — Tap to Pay ₹${_event.price.toInt()}';
+        label = '✓ Joined — Tap to Pay ${_event.priceLabel}';
 
       case _BookingState.joined:
         label = '✓ Joined — Tap to View';
@@ -1219,7 +1219,7 @@ class _ImageCarousel extends StatelessWidget {
                     ? Colors.green
                     : Colors.black.withValues(alpha: 0.7),
                 borderRadius: BorderRadius.circular(20)),
-            child: Text(event.isFree ? 'FREE' : '₹${event.price.toInt()}',
+            child: Text(event.priceLabel,
                 style:
                     TheyDiTextStyles.labelLarge.copyWith(color: Colors.white)),
           )),
@@ -1344,7 +1344,7 @@ class _GradientBanner extends StatelessWidget {
                       ? Colors.green
                       : Colors.black.withValues(alpha: 0.6),
                   borderRadius: BorderRadius.circular(20)),
-              child: Text(event.isFree ? 'FREE' : '₹${event.price.toInt()}',
+              child: Text(event.priceLabel,
                   style: TheyDiTextStyles.labelLarge
                       .copyWith(color: Colors.white)),
             )),

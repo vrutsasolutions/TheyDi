@@ -218,7 +218,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         }
       case 'Date':
         filtered.sort((a, b) => a.dateTime.compareTo(b.dateTime));
-      case 'Price ₹':
+      case 'Price':
         filtered.sort((a, b) => _priceAscending
             ? a.price.compareTo(b.price)
             : b.price.compareTo(a.price));
@@ -394,12 +394,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                       const SizedBox(height: 16),
                       Text('Price filter', style: TheyDiTextStyles.displayMedium),
                       const SizedBox(height: 8),
-                      Text('₹${tempRange.start.toInt()} – ₹${tempRange.end.toInt()}',
+                      Text('${tempRange.start.toInt()} – ${tempRange.end.toInt()}',
                           style: TheyDiTextStyles.labelMedium.copyWith(color: TheyDiColors.primary)),
                       RangeSlider(
                         values: tempRange, min: 0, max: _priceFilterMax, divisions: 50,
                         activeColor: TheyDiColors.primary,
-                        labels: RangeLabels('₹${tempRange.start.toInt()}', '₹${tempRange.end.toInt()}'),
+                        labels: RangeLabels('${tempRange.start.toInt()}', '${tempRange.end.toInt()}'),
                         onChanged: (values) => setModalState(() => tempRange = values),
                       ),
                       const SizedBox(height: 8),
@@ -421,7 +421,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                               padding: const EdgeInsets.symmetric(vertical: 12),
                               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))),
                           onPressed: () {
-                            setState(() { _priceRange = tempRange; _priceAscending = tempAscending; _selectedSort = 'Price ₹'; });
+                            setState(() { _priceRange = tempRange; _priceAscending = tempAscending; _selectedSort = 'Price'; });
                             Navigator.pop(ctx);
                           },
                           child: Text('Apply', style: TheyDiTextStyles.labelMedium.copyWith(color: Colors.white)),
@@ -452,8 +452,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   }
 
   String get _priceChipLabel {
-    if (_priceRange != null) return '₹${_priceRange!.start.toInt()}-${_priceRange!.end.toInt()}';
-    if (_selectedSort == 'Price ₹') return _priceAscending ? 'Price ↑' : 'Price ↓';
+    // No currency glyph: this chip filters a mixed INR/AED result list,
+    // so stamping either symbol on it would be wrong half the time.
+    if (_priceRange != null) {
+      return '${_priceRange!.start.toInt()}-${_priceRange!.end.toInt()}';
+    }
+    if (_selectedSort == 'Price') return _priceAscending ? 'Price ↑' : 'Price ↓';
     return 'Price';
   }
 
@@ -756,12 +760,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                 ),
                                 const SizedBox(width: 8),
                                 chip(
-                                  selected: _selectedSort == 'Price ₹' || _priceRange != null,
+                                  selected: _selectedSort == 'Price' || _priceRange != null,
                                   onTap: _showPriceRangeSelector,
                                   child: Row(mainAxisSize: MainAxisSize.min, children: [
-                                    Icon(Icons.currency_rupee, size: iconSize, color: (_selectedSort == 'Price ₹' || _priceRange != null) ? TheyDiColors.primary : TheyDiColors.textSecondary),
+                                    Icon(Icons.sell_outlined, size: iconSize, color: (_selectedSort == 'Price' || _priceRange != null) ? TheyDiColors.primary : TheyDiColors.textSecondary),
                                     const SizedBox(width: 4),
-                                    Text(_priceChipLabel, style: TheyDiTextStyles.caption.copyWith(fontSize: fontSize, color: (_selectedSort == 'Price ₹' || _priceRange != null) ? TheyDiColors.primary : TheyDiColors.textSecondary)),
+                                    Text(_priceChipLabel, style: TheyDiTextStyles.caption.copyWith(fontSize: fontSize, color: (_selectedSort == 'Price' || _priceRange != null) ? TheyDiColors.primary : TheyDiColors.textSecondary)),
                                     if (_priceRange != null) ...[const SizedBox(width: 4), GestureDetector(onTap: () => setState(() => _priceRange = null), child: Icon(Icons.close, size: iconSize, color: TheyDiColors.primary))],
                                   ]),
                                 ),
@@ -952,7 +956,7 @@ class _EventCardState extends State<_EventCard> {
           Positioned(top: 12, right: 12,
               child: Container(padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                   decoration: BoxDecoration(color: event.isFree ? Colors.green : Colors.black.withValues(alpha: 0.7), borderRadius: BorderRadius.circular(20)),
-                  child: Text(event.isFree ? 'FREE' : '₹${event.price.toInt()}', style: TheyDiTextStyles.labelMedium.copyWith(color: Colors.white)))),
+                  child: Text(event.priceLabel, style: TheyDiTextStyles.labelMedium.copyWith(color: Colors.white)))),
           if (distanceLabel.isNotEmpty)
             Positioned(bottom: 12, left: 12,
                 child: Container(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),

@@ -1,5 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 
+import '../../../core/constants/region_constants.dart';
+
 class SignupData {
   String email;
   String password;
@@ -57,6 +59,11 @@ class SignupData {
     return years;
   }
 
+  /// The region the selected [country] maps to. Falls back to India, which is
+  /// where every account created before UAE support already sits.
+  RegionConfig get region =>
+      RegionConstants.byLegacyName(country) ?? RegionConstants.fallback;
+
   Map<String, dynamic> toFirestoreMap(String uid) {
     return {
       'uid': uid,
@@ -66,6 +73,22 @@ class SignupData {
       'username': username.toLowerCase(),
       'city': city,
       'country': country,
+      // ── Market configuration ────────────────────────────────────────────
+      //
+      // `countryCode` is the canonical ISO form of the display name above.
+      //
+      // `marketCountryCode` is the COMMERCIAL configuration this account runs
+      // under, and it is deliberately a separate field: a user editing their
+      // city or country later must not be able to move themselves between
+      // markets to unlock paid events. Firestore rules refuse any self-edit
+      // that changes the resolved market, so this value is effectively write
+      // -once by the client and admin-changeable afterwards.
+      //
+      // It is set from the country the user SELECTED. Nationality, name and
+      // passport country play no part — an Indian national resident in the
+      // UAE picks the UAE here and gets the UAE market like anyone else.
+      'countryCode': region.countryCode,
+      'marketCountryCode': region.countryCode,
       'bio': bio,
       'interests': interests,
       'dateOfBirth':

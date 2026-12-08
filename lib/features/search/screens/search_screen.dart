@@ -535,7 +535,7 @@ class _ExperienceResultCard extends StatelessWidget {
                 borderRadius: BorderRadius.circular(8),
               ),
               child: Text(
-                event.isFree ? 'FREE' : '₹${event.price.toInt()}',
+                event.priceLabel,
                 style: TheyDiTextStyles.caption.copyWith(
                   color: event.isFree ? Colors.green : TheyDiColors.primary,
                   fontWeight: FontWeight.w600,

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 
+import '../../../../core/services/currency_service.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../services/leave_event_service.dart';
 import 'package:theydi/features/events/models/event_model.dart';
@@ -74,8 +75,11 @@ class _LeaveEventSheetState extends State<LeaveEventSheet> {
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  'Left event. ₹${result.refundAmount.toStringAsFixed(0)} refund '
-                  'will arrive in 7 working days.',
+                  // Refunds go out in the ORIGINAL transaction currency,
+                  // so the message uses the event's own currency.
+                  'Left event. '
+                  '${CurrencyService.formatAmount(result.refundAmount, widget.event.currencyCode)}'
+                  ' refund will arrive in 7 working days.',
                   style: const TextStyle(
                       color: Colors.white, fontWeight: FontWeight.w600),
                 ),
@@ -207,6 +211,7 @@ class _LeaveEventSheetState extends State<LeaveEventSheet> {
           if (_isPaid) ...[
             _RefundInfoCard(
               originalAmount: widget.event.price,
+              currencyCode: widget.event.currencyCode,
               refundAmount: _refundAmount,
             ).animate(delay: 60.ms).fade(duration: 300.ms),
             const SizedBox(height: 14),
@@ -284,10 +289,12 @@ class _LeaveEventSheetState extends State<LeaveEventSheet> {
 // ── Refund info card ──────────────────────────────────────────────────────────
 class _RefundInfoCard extends StatelessWidget {
   final double originalAmount;
+  final String currencyCode;
   final double refundAmount;
 
   const _RefundInfoCard({
     required this.originalAmount,
+    this.currencyCode = 'INR',
     required this.refundAmount,
   });
 
@@ -302,7 +309,7 @@ class _RefundInfoCard extends StatelessWidget {
       ),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Row(children: [
-          const Icon(Icons.currency_rupee, color: Colors.green, size: 18),
+          const Icon(Icons.receipt_long_outlined, color: Colors.green, size: 18),
           const SizedBox(width: 8),
           Text('Refund Policy',
               style:
@@ -311,19 +318,19 @@ class _RefundInfoCard extends StatelessWidget {
         const SizedBox(height: 12),
         _RefundRow(
           label: 'Base Price',
-          value: '₹${originalAmount.toStringAsFixed(0)}',
+          value: CurrencyService.formatAmount(originalAmount, currencyCode),
           color: TheyDiColors.textSecondary,
         ),
         const SizedBox(height: 4),
         _RefundRow(
           label: 'Convenience Fee (10%)',
-          value: '+₹${(originalAmount * 0.10).toStringAsFixed(0)}',
+          value: '+${CurrencyService.formatAmount(originalAmount * 0.10, currencyCode)}',
           color: TheyDiColors.textSecondary,
         ),
         const SizedBox(height: 4),
         _RefundRow(
           label: 'Total Paid',
-          value: '₹${(originalAmount * 1.05).toStringAsFixed(0)}',
+          value: CurrencyService.formatAmount(originalAmount * 1.05, currencyCode),
           color: TheyDiColors.textPrimary,
           bold: true,
         ),
@@ -333,13 +340,13 @@ class _RefundInfoCard extends StatelessWidget {
         ),
         _RefundRow(
           label: 'Cancellation Fee (10%)',
-          value: '-₹${(originalAmount * 0.10).toStringAsFixed(0)}',
+          value: '-${CurrencyService.formatAmount(originalAmount * 0.10, currencyCode)}',
           color: Colors.redAccent,
         ),
         const SizedBox(height: 4),
         _RefundRow(
           label: 'Refund Amount',
-          value: '₹${refundAmount.toStringAsFixed(0)}',
+          value: CurrencyService.formatAmount(refundAmount, currencyCode),
           color: Colors.green,
           bold: true,
         ),

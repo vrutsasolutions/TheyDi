@@ -243,7 +243,7 @@ class _EventsMapScreenState extends State<EventsMapScreen> {
   }
 
   Future<BitmapDescriptor> _getMarker(EventModel event, bool isWomenLed) async {
-    final priceLabel = event.isFree ? "FREE" : "₹${event.price.toInt()}";
+    final priceLabel = event.priceLabel;
     final key = '${priceLabel}_${isWomenLed ? "W" : "N"}';
     if (_markerCache.containsKey(key)) return _markerCache[key]!;
     final icon = await createPriceMarker(priceLabel, event.isFree, isWomenLed);
@@ -737,7 +737,7 @@ class _EventPreviewCard extends StatelessWidget {
                           borderRadius: BorderRadius.circular(6),
                         ),
                         child: Text(
-                          event.isFree ? 'FREE' : '₹${event.price.toInt()}',
+                          event.priceLabel,
                           style: TextStyle(
                             color: event.isFree
                                 ? Colors.green
@@ -933,7 +933,7 @@ class _MarkerPopupCard extends StatelessWidget {
                         borderRadius: BorderRadius.circular(6),
                       ),
                       child: Text(
-                        event.isFree ? 'FREE' : '₹${event.price.toInt()}',
+                        event.priceLabel,
                         style: TextStyle(
                           color: event.isFree ? Colors.green : Colors.red,
                           fontWeight: FontWeight.bold,

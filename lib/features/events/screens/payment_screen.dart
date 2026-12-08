@@ -8,8 +8,11 @@ import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 import 'package:razorpay_web/razorpay_web.dart';
 
+import '../../../core/constants/region_constants.dart';
 import '../../../core/router/app_routes.dart';
 import '../../../core/theme/app_theme.dart';
+import '../../../core/services/currency_service.dart';
+import '../../../core/services/market_service.dart';
 import '../../../core/services/notification_service.dart';
 import '../../../core/services/event_circle_service.dart';
 import '../models/event_model.dart';
@@ -69,6 +72,25 @@ class _PaymentScreenState extends State<PaymentScreen> {
   double _creditBalance = 0;
   bool _applyCredit = false;
 
+  /// The currency credits are held in. Credits earned on INR bookings are
+  /// INR credits and cannot pay for an AED booking, or the reverse.
+  String _creditCurrency = 'INR';
+
+  // ── Currency ──────────────────────────────────────────────────────────
+  //
+  // The currency comes from the EVENT, never from the device or the user's
+  // account country. An Indian user booking a Dubai event pays in AED.
+  // The server quote is preferred because it is authoritative; the event
+  // document is the fallback while the quote is still loading.
+  RegionConfig get _region =>
+      RegionConstants.byCurrency(_quote?['currencyCode'] as String?) ??
+      widget.event.region;
+
+  String get _cur => _region.currencyCode;
+
+  /// Credits are only spendable against a booking in the same currency.
+  bool get _creditsUsable => _creditBalance > 0 && _creditCurrency == _cur;
+
   double get _eventPrice =>
       (_quote?['eventPrice'] as num?)?.toDouble() ?? widget.event.price;
   double get _listedFee => (_quote?['listedFee'] as num?)?.toDouble() ?? 0;
@@ -101,7 +123,15 @@ class _PaymentScreenState extends State<PaymentScreen> {
       if (!mounted) return;
       final balance =
           (snap.data()?['creditBalance'] as num?)?.toDouble() ?? 0.0;
-      setState(() => _creditBalance = balance);
+      // Ledgers written before credits were denominated hold INR, which is
+      // correct — no AED credit could have been earned before that field
+      // existed.
+      final currency =
+          (snap.data()?['creditCurrency'] as String?)?.toUpperCase() ?? 'INR';
+      setState(() {
+        _creditBalance = balance;
+        _creditCurrency = currency;
+      });
     } catch (_) {}
   }
 
@@ -138,13 +168,51 @@ class _PaymentScreenState extends State<PaymentScreen> {
     final uid = FirebaseAuth.instance.currentUser?.uid;
     if (uid == null || _isProcessing || _quote == null) return;
 
+    // ── Free-only market guard ──────────────────────────────────────────
+    //
+    // Events in a free-only market carry no price and no fee, so there is
+    // nothing to charge. This screen should be unreachable for them — a
+    // free event joins directly from the event detail screen — but if it is
+    // reached by a deep link or a stale route it must say so plainly and
+    // make no charge.
+    //
+    // The server refuses the same thing independently: quoteAttendeeFee
+    // throws for any event in a free-only market, so no order can be
+    // created even if this guard were bypassed.
+    if (!MarketService.canCheckout(_region)) {
+      setState(() {
+        _error = MarketService.freeOnlyCheckoutMessage(_region);
+        _isProcessing = false;
+      });
+      return;
+    }
+
+    // ── Gateway guard ───────────────────────────────────────────────────
+    //
+    // This screen drives the Razorpay SDK, which settles INR to Indian
+    // bank accounts. It cannot charge AED.
+    //
+    // Reachable only for a market that is BOTH full and non-Razorpay, which
+    // no configured market currently is — the UAE is free-only, so it is
+    // caught by the guard above. Kept as the honest fallback for any market
+    // added later: say so rather than open a checkout that will fail, and
+    // never report a success that did not happen.
+    if (_region.gateway != PaymentGateway.razorpay) {
+      setState(() {
+        _error = 'Paid bookings for ${_region.countryName} events are not '
+            'enabled yet. No charge was made.';
+        _isProcessing = false;
+      });
+      return;
+    }
+
     setState(() {
       _isProcessing = true;
       _error = null;
     });
 
     // If credit is applied, route through createOrderWithCredit
-    if (_applyCredit && _creditBalance > 0) {
+    if (_applyCredit && _creditsUsable) {
       try {
         final result = await FirebaseFunctions.instanceFor(region: 'asia-south1')
             .httpsCallable('createOrderWithCredit')
@@ -175,7 +243,7 @@ class _PaymentScreenState extends State<PaymentScreen> {
         _razorpay.open({
           'key': keyId,
           'amount': data['amount'],
-          'currency': data['currency'] ?? 'INR',
+          'currency': data['currency'] ?? _cur,
           'name': 'TheyDi',
           'description': widget.event.title,
           'order_id': data['orderId'],
@@ -197,8 +265,11 @@ class _PaymentScreenState extends State<PaymentScreen> {
       final result = await createOrder.call({
         'eventId': event.id,
         // The server recomputes the charge; this value is not trusted.
-        'amount': (_total * 100).round(),
-        'currency': 'INR',
+        // Both ignored by the server, which recomputes the charge and
+        // the currency from the event document. Sent only so older
+        // server builds still receive the shape they expect.
+        'amount': (_total * _region.minorPerMajor).round(),
+        'currency': _cur,
         'receipt': 'event_${event.id}_${uid.substring(0, 8)}',
         'notes': {
           'eventId': event.id,
@@ -220,7 +291,7 @@ class _PaymentScreenState extends State<PaymentScreen> {
       _razorpay.open({
         'key': keyId,
         'amount': order['amount'],
-        'currency': order['currency'] ?? 'INR',
+        'currency': order['currency'] ?? _cur,
         'name': 'TheyDi',
         'description': event.title,
         'order_id': order['orderId'],
@@ -311,6 +382,7 @@ class _PaymentScreenState extends State<PaymentScreen> {
         context.push(AppRoutes.paymentsuccess, extra: {
           'eventTitle': event.title,
           'amount': _total,
+          'currencyCode': _cur,
           'transactionId': response.paymentId,
           'dateTime': event.dateTime,
           'venue': event.venue,
@@ -455,24 +527,24 @@ class _PaymentScreenState extends State<PaymentScreen> {
                                 : Column(
                                     children: [
                                       _priceRow('Experience price',
-                                          '₹${_eventPrice.toStringAsFixed(0)}'),
+                                          CurrencyService.formatAmount(_eventPrice, _cur)),
                                       const SizedBox(height: 8),
                                       if (_waived) ...[
                                         _priceRow(
                                           'Platform fee ($_ratePercent% incl. GST)',
-                                          '₹${_listedFee.toStringAsFixed(0)}',
+                                          CurrencyService.formatAmount(_listedFee, _cur),
                                           struck: true,
                                         ),
                                         const SizedBox(height: 8),
                                         _priceRow(
                                           'Platform fee (0%)',
-                                          '₹0',
+                                          CurrencyService.formatAmount(0, _cur),
                                           valueColor: Colors.green,
                                         ),
                                       ] else
                                         _priceRow(
                                           'Platform fee ($_ratePercent% incl. GST)',
-                                          '₹${_platformFee.toStringAsFixed(0)}',
+                                          CurrencyService.formatAmount(_platformFee, _cur),
                                         ),
                                       const SizedBox(height: 12),
                                       Container(
@@ -480,7 +552,7 @@ class _PaymentScreenState extends State<PaymentScreen> {
                                           color: TheyDiColors.divider),
                                       const SizedBox(height: 12),
                                       // ── Event Credit row ──
-                                      if (_creditBalance > 0) ...[
+                                      if (_creditsUsable) ...[
                                         Container(
                                           padding: const EdgeInsets.all(12),
                                           decoration: BoxDecoration(
@@ -513,7 +585,7 @@ class _PaymentScreenState extends State<PaymentScreen> {
                                                                   FontWeight
                                                                       .w700)),
                                                   Text(
-                                                      '₹${_creditBalance.toStringAsFixed(2)} available',
+                                                      '${CurrencyService.formatAmount(_creditBalance, _cur, showDecimals: true)} available',
                                                       style: TheyDiTextStyles
                                                           .caption
                                                           .copyWith(
@@ -536,7 +608,7 @@ class _PaymentScreenState extends State<PaymentScreen> {
                                           const SizedBox(height: 8),
                                           _priceRow(
                                               'Event Credit',
-                                              '-₹${_creditBalance.clamp(0, _total).toStringAsFixed(2)}',
+                                              '-${CurrencyService.formatAmount(_creditBalance.clamp(0, _total), _cur, showDecimals: true)}',
                                               valueColor: Colors.green),
                                         ],
                                         const SizedBox(height: 12),
@@ -549,9 +621,9 @@ class _PaymentScreenState extends State<PaymentScreen> {
                                               style:
                                                   TheyDiTextStyles.labelLarge),
                                           Text(
-                                              _applyCredit && _creditBalance > 0
-                                                  ? '₹${(_total - _creditBalance.clamp(0, _total)).toStringAsFixed(0)}'
-                                                  : '₹${_total.toStringAsFixed(0)}',
+                                              _applyCredit && _creditsUsable
+                                                  ? CurrencyService.formatAmount(_total - _creditBalance.clamp(0, _total), _cur)
+                                                  : CurrencyService.formatAmount(_total, _cur),
                                               style: TheyDiTextStyles
                                                   .displayMedium
                                                   .copyWith(
@@ -629,11 +701,11 @@ class _PaymentScreenState extends State<PaymentScreen> {
                                 : Text(
                                     _quote == null
                                         ? 'Pay'
-                                        : _applyCredit && _creditBalance >= _total
+                                        : _applyCredit && _creditsUsable && _creditBalance >= _total
                                             ? 'Pay with Credit (Free)'
-                                            : _applyCredit && _creditBalance > 0
-                                                ? 'Pay ₹${(_total - _creditBalance).toStringAsFixed(0)}'
-                                                : 'Pay ₹${_total.toStringAsFixed(0)}',
+                                            : _applyCredit && _creditsUsable
+                                                ? 'Pay ${CurrencyService.formatAmount(_total - _creditBalance, _cur)}'
+                                                : 'Pay ${CurrencyService.formatAmount(_total, _cur)}',
                                     style: TheyDiTextStyles.labelLarge
                                         .copyWith(
                                             color: Colors.white,
@@ -808,6 +880,10 @@ class _PaymentScreenState extends State<PaymentScreen> {
 class DuplicatePaymentSuccessScreen extends StatelessWidget {
   final String eventTitle;
   final double amount;
+
+  /// Currency actually charged. Defaults to INR so existing call sites
+  /// keep compiling and behave exactly as before.
+  final String currencyCode;
   final String transactionId;
   final DateTime dateTime;
   final String venue;
@@ -816,6 +892,7 @@ class DuplicatePaymentSuccessScreen extends StatelessWidget {
     super.key,
     required this.eventTitle,
     required this.amount,
+    this.currencyCode = 'INR',
     required this.transactionId,
     required this.dateTime,
     required this.venue,
@@ -924,7 +1001,7 @@ class DuplicatePaymentSuccessScreen extends StatelessWidget {
                               style: TheyDiTextStyles.bodySmall
                                   .copyWith(color: TheyDiColors.textSecondary)),
                           Text(
-                            '₹${amount.toStringAsFixed(0)}',
+                            CurrencyService.formatAmount(amount, currencyCode),
                             style: TheyDiTextStyles.displayMedium.copyWith(
                               color: Colors.green,
                             ),

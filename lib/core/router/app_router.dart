@@ -267,6 +267,10 @@ GoRoute(
           return PaymentSuccessScreen(
             eventTitle: (data['eventTitle'] as String?) ?? '',
             amount: (data['amount'] as num?)?.toDouble() ?? 0.0,
+            // Legacy navigations carry no currency; INR is the correct
+            // default because no AED booking predates this field.
+            currencyCode:
+                (data['currencyCode'] as String?)?.toUpperCase() ?? 'INR',
             transactionId: (data['transactionId'] as String?) ?? '',
             dateTime: (data['dateTime'] as DateTime?) ?? DateTime.now(),
             venue: (data['venue'] as String?) ?? '',

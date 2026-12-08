@@ -1,6 +1,8 @@
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:flutter/material.dart';
 
+import '../../../core/services/currency_service.dart';
+
 class AdminPayoutDetailsScreen extends StatefulWidget {
   final String hostUid;
   // payoutId / eventTitle / totalAmount are null when an admin is just
@@ -9,6 +11,10 @@ class AdminPayoutDetailsScreen extends StatefulWidget {
   final String? payoutId;
   final String? eventTitle;
   final double? totalAmount;
+
+  /// Currency this payout settles in. Defaults to INR so existing
+  /// navigations keep working unchanged.
+  final String currencyCode;
   final String? hostName;
 
   const AdminPayoutDetailsScreen({
@@ -17,6 +23,7 @@ class AdminPayoutDetailsScreen extends StatefulWidget {
     this.payoutId,
     this.eventTitle,
     this.totalAmount,
+    this.currencyCode = 'INR',
     this.hostName,
   });
 
@@ -91,7 +98,8 @@ class _AdminPayoutDetailsScreenState extends State<AdminPayoutDetailsScreen> {
       context: context,
       builder: (_) => _ConfirmPayoutDialog(
         summary:
-            '₹${(widget.totalAmount ?? 0).toStringAsFixed(0)} for "${widget.eventTitle ?? ''}"',
+            '${CurrencyService.formatAmount(widget.totalAmount ?? 0, widget.currencyCode)}'
+            ' for "${widget.eventTitle ?? ''}"',
       ),
     );
     if (reference == null || reference.isEmpty) return;
@@ -161,7 +169,7 @@ class _AdminPayoutDetailsScreenState extends State<AdminPayoutDetailsScreen> {
                           if (!_viewOnly) ...[
                             Text('Event: ${widget.eventTitle}'),
                             Text(
-                                'Amount: ₹${(widget.totalAmount ?? 0).toStringAsFixed(0)}'),
+                                'Amount: ${CurrencyService.formatAmount(widget.totalAmount ?? 0, widget.currencyCode)}'),
                           ],
                           const Divider(height: 32),
                           Text('Method: ${_details!['payoutMethod']}'),

@@ -5,7 +5,18 @@ import 'package:flutter_animate/flutter_animate.dart';
 import 'package:intl/intl.dart';
 
 import '../../../../core/services/referral_service.dart';
+import '../../../../core/services/currency_service.dart';
 import '../../../../core/theme/app_theme.dart';
+
+/// Currency the signed-in user's referral credits are denominated in.
+///
+/// Credits are per-currency: an AED credit cannot be redeemed against an
+/// INR booking, and the reverse. This is a file-level value rather than a
+/// constructor parameter because five presentation widgets below all need
+/// it and none of them owns the data — it is set once when the referral
+/// stats load, and defaults to INR, which is correct for every ledger
+/// written before credits were denominated.
+String _creditCurrency = 'INR';
 
 class InviteFriendsScreen extends StatefulWidget {
   const InviteFriendsScreen({super.key});
@@ -100,6 +111,7 @@ class _InviteFriendsScreenState extends State<InviteFriendsScreen>
                       builder: (ctx2, statsSnap) {
                         final stats =
                             statsSnap.data ?? ReferralStats.empty();
+                        _creditCurrency = stats.currencyCode;
                         final loading = statsSnap.connectionState ==
                             ConnectionState.waiting;
                         return TabBarView(
@@ -309,13 +321,13 @@ class _CreditCard extends StatelessWidget {
                               color: Colors.white.withValues(alpha: 0.85),
                               fontWeight: FontWeight.w600)),
                       const SizedBox(height: 4),
-                      Text('₹${balance.toStringAsFixed(2)}',
+                      Text(CurrencyService.formatAmount(balance, _creditCurrency, showDecimals: true),
                           style: TheyDiTextStyles.displayMedium.copyWith(
                               color: Colors.white,
                               fontWeight: FontWeight.w800,
                               fontSize: 26)),
                       if (totalEarned > 0)
-                        Text('Total earned: ₹${totalEarned.toStringAsFixed(2)}',
+                        Text('Total earned: ${CurrencyService.formatAmount(totalEarned, _creditCurrency, showDecimals: true)}',
                             style: TheyDiTextStyles.caption.copyWith(
                                 color: Colors.white.withValues(alpha: 0.7))),
                     ],
@@ -526,7 +538,7 @@ class _ProgressCard extends StatelessWidget {
                   Text(label,
                       style: TheyDiTextStyles.labelMedium
                           .copyWith(fontWeight: FontWeight.w700)),
-                  Text('Up to ₹${maxReward.toStringAsFixed(0)} per ${batchSize} referrals',
+                  Text('Up to ${CurrencyService.formatAmount(maxReward, _creditCurrency)} per ${batchSize} referrals',
                       style: TheyDiTextStyles.caption
                           .copyWith(color: TheyDiColors.textSecondary)),
                 ],
@@ -552,8 +564,10 @@ class _ProgressCard extends StatelessWidget {
                       .copyWith(color: color, fontWeight: FontWeight.w700)),
               Text(
                   progress == 0
-                      ? 'Invite $batchSize eligible members to unlock up to ₹${maxReward.toStringAsFixed(0)} credit.'
-                      : 'Invite $remaining more eligible member${remaining == 1 ? '' : 's'} to unlock up to ₹${maxReward.toStringAsFixed(0)} credit.',
+                      ? 'Invite $batchSize eligible members to unlock up to '
+                          '${CurrencyService.formatAmount(maxReward, _creditCurrency)} credit.'
+                      : 'Invite $remaining more eligible member${remaining == 1 ? '' : 's'} to unlock up to '
+                          '${CurrencyService.formatAmount(maxReward, _creditCurrency)} credit.',
                   style: TheyDiTextStyles.caption
                       .copyWith(color: TheyDiColors.textSecondary),
                   textAlign: TextAlign.right),
@@ -583,7 +597,10 @@ class _HowItWorks extends StatelessWidget {
         _Step(number: '2', text: 'They book an event',
             sub: 'A referral counts only when they complete their first confirmed, paid event booking.'),
         _Step(number: '3', text: 'Earn proportionally',
-            sub: 'Every ${stats.normalMilestoneSize} referrals = up to ₹${stats.normalMaxReward.toStringAsFixed(0)} credit (based on booking amounts). Every ${stats.womenMilestoneSize} women referrals = up to ₹${stats.womenMaxReward.toStringAsFixed(0)}.'),
+            sub: 'Every ${stats.normalMilestoneSize} referrals = up to '
+                '${CurrencyService.formatAmount(stats.normalMaxReward, _creditCurrency)} credit '
+                '(based on booking amounts). Every ${stats.womenMilestoneSize} women referrals = up to '
+                '${CurrencyService.formatAmount(stats.womenMaxReward, _creditCurrency)}.'),
         _Step(number: '4', text: 'Use at checkout',
             sub: 'Apply your credit balance when booking any paid event. Non-withdrawable.',
             isLast: true),
@@ -697,7 +714,7 @@ class _CreditTxRow extends StatelessWidget {
             ],
           ),
         ),
-        Text('$sign₹${tx.amount.abs().toStringAsFixed(2)}',
+        Text('$sign${CurrencyService.formatAmount(tx.amount.abs(), _creditCurrency, showDecimals: true)}',
             style: TheyDiTextStyles.labelLarge
                 .copyWith(color: color, fontWeight: FontWeight.w700)),
       ]),
@@ -786,7 +803,7 @@ class _ReferralRow extends StatelessWidget {
                     style: TheyDiTextStyles.caption
                         .copyWith(color: TheyDiColors.textSecondary)),
                 if (entry.firstBookingAmount != null) ...[
-                  Text(' · ₹${entry.firstBookingAmount!.toStringAsFixed(0)} booking',
+                  Text(' · ${CurrencyService.formatAmount(entry.firstBookingAmount!, _creditCurrency)} booking',
                       style: TheyDiTextStyles.caption
                           .copyWith(color: TheyDiColors.textSecondary)),
                 ],
@@ -818,7 +835,7 @@ class _ReferralRow extends StatelessWidget {
           if (entry.calculatedReward != null &&
               entry.calculatedReward! > 0) ...[
             const SizedBox(height: 4),
-            Text('+₹${entry.calculatedReward!.toStringAsFixed(2)}',
+            Text('+${CurrencyService.formatAmount(entry.calculatedReward!, _creditCurrency, showDecimals: true)}',
                 style: TheyDiTextStyles.caption.copyWith(
                     color: TheyDiColors.primary,
                     fontWeight: FontWeight.w700,

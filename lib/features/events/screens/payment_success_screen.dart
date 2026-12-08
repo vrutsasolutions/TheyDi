@@ -4,11 +4,17 @@ import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 
 import '../../../core/router/app_routes.dart';
+import '../../../core/services/currency_service.dart';
 import '../../../core/theme/app_theme.dart';
 
 class PaymentSuccessScreen extends StatelessWidget {
   final String eventTitle;
   final double amount;
+
+  /// ISO 4217 code of the currency actually charged. Defaults to INR so
+  /// every existing call site keeps compiling and keeps behaving exactly
+  /// as before; the payment screen passes the booking's real currency.
+  final String currencyCode;
   final String transactionId;
   final DateTime dateTime;
   final String venue;
@@ -17,6 +23,7 @@ class PaymentSuccessScreen extends StatelessWidget {
     super.key,
     required this.eventTitle,
     required this.amount,
+    this.currencyCode = 'INR',
     required this.transactionId,
     required this.dateTime,
     required this.venue,
@@ -141,7 +148,7 @@ class PaymentSuccessScreen extends StatelessWidget {
                               style: TheyDiTextStyles.bodySmall
                                   .copyWith(color: TheyDiColors.textSecondary)),
                           Text(
-                            '₹${amount.toStringAsFixed(0)}',
+                            CurrencyService.formatAmount(amount, currencyCode),
                             style: TheyDiTextStyles.displayMedium.copyWith(
                               color: Colors.green,
                             ),
