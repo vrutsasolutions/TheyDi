@@ -12,7 +12,8 @@
     <application
         android:label="theydi"
         android:name="${applicationName}"
-        android:icon="@mipmap/ic_launcher">
+        android:icon="@mipmap/ic_launcher"
+        android:extractNativeLibs="false">
 
         <!-- Google Maps SDK for Android — replace with your actual key -->
         <meta-data
